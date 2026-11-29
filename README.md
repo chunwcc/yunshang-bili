@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/logo.png" alt="云上太学" width="160">
+  <img src="docs/logo-new-black.png" alt="云上太学" width="160">
 
 # 云上太学
 
