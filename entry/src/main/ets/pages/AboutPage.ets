@@ -153,7 +153,7 @@ struct AboutPage {
           .height(44)
           .borderRadius(22)
           .objectFit(ImageFit.Cover)
-          .alt($r('app.media.icon'))
+          .alt($r('app.media.app_logo'))
         Row() {
           Text(c.name)
             .fontSize(14)
@@ -194,7 +194,7 @@ struct AboutPage {
   @Builder
   AppHeaderCard() {
     Row() {
-      Image($r('app.media.icon'))
+      Image($r('app.media.app_logo'))
         .width(76)
         .height(76)
         .borderRadius(19)
