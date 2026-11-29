@@ -992,6 +992,10 @@ struct VideoPlayerPage {
   // ⭐ 短视频设置：竖屏比例 + 左下角按钮隐藏范围（多选 top/bottom/text）
   @State shortVideoRatio: string = 'free' // free/height/width/stretch
   @State shortHideScopes: string[] = ['text']
+  /** 短视频背景磨砂模糊度 0-100（映射到 backdropBlur 半径） */
+  @State shortBgBlur: number = 100
+  /** 短视频背景明暗 0-100（0=最亮，100=最暗/关闭背景） */
+  @State shortBgDim: number = 80
   @State shortUiHidden: boolean = false
   @State shortTopHidden: boolean = false
   @State shortBottomHidden: boolean = false
@@ -4394,6 +4398,25 @@ struct VideoPlayerPage {
           this.shortHideScopes = valid.length > 0 ? valid : ['text'];
         }
       } catch (_) { }
+      // 新默认值迁移：模糊度 100%、明暗 80%。只做一次，之后用户拖动过的值优先。
+      const bgVer = await pref.get('shortBgDefaultsVersion', 0) as number;
+      if (typeof bgVer !== 'number' || bgVer < 1) {
+        this.shortBgBlur = 100;
+        this.shortBgDim = 80;
+        await pref.put('shortBgBlur', 100);
+        await pref.put('shortBgDim', 80);
+        await pref.put('shortBgDefaultsVersion', 1);
+        await pref.flush();
+      } else {
+        const blurRaw = await pref.get('shortBgBlur', 100) as number;
+        if (typeof blurRaw === 'number' && Number.isFinite(blurRaw)) {
+          this.shortBgBlur = Math.max(0, Math.min(100, Math.round(blurRaw)));
+        }
+        const dimRaw = await pref.get('shortBgDim', 80) as number;
+        if (typeof dimRaw === 'number' && Number.isFinite(dimRaw)) {
+          this.shortBgDim = Math.max(0, Math.min(100, Math.round(dimRaw)));
+        }
+      }
     } catch (e) {
       logWarn(`[ShortVideo] 读取设置失败: ${errMsg(e)}`);
     }
@@ -4418,6 +4441,16 @@ struct VideoPlayerPage {
       this.shortVideoRatio = mode;
     });
     this.saveShortVideoPref('shortVideoRatio', mode);
+  }
+
+  /** 滑块 0-100 → backdropBlur 半径 0-120 */
+  private shortBgBlurRadius(): number {
+    return Math.round(this.shortBgBlur * 1.2);
+  }
+  /** 滑块 0-100 → 背景压暗透明度 0-0.75；100% 特殊处理为关闭背景（纯黑） */
+  private shortBgDimOpacity(): number {
+    if (this.shortBgDim >= 100) return 1;
+    return this.shortBgDim / 100 * 0.75;
   }
 
   private toggleShortHideScope(scope: string): void {
@@ -5259,6 +5292,11 @@ struct VideoPlayerPage {
 
   /** 新视频首帧已出：旧背景保持到现在，新封面解码完成后 1s 交叉淡入 */
   private startShortBgCrossfade(): void {
+    // 明暗 100%：背景已关闭，纯黑，不需要再切换背景
+    if (this.shortBgDim >= 100) {
+      this.shortBgNext = '';
+      return;
+    }
     if (this.shortBgNext.length === 0 || this.shortBgNext === this.shortBgVisible()) {
       this.shortBgNext = '';
       return;
@@ -10371,6 +10409,87 @@ struct VideoPlayerPage {
       }
       .width('100%')
       .margin({ top: 10 })
+
+      Text('背景')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.shortSheetTextColor())
+        .width('100%')
+        .margin({ top: 16 })
+      Text('磨砂模糊度与明暗；明暗拉到 100% = 关闭背景（纯黑）')
+        .fontSize(9.5)
+        .fontColor(this.shortSheetHintColor())
+        .width('100%')
+        .margin({ top: 3 })
+      Column({ space: 14 }) {
+        Column() {
+          Row() {
+            Text('模糊度')
+              .fontSize(12)
+              .fontColor(this.shortSheetTextColor())
+            Blank()
+            Text(`${Math.round(this.shortBgBlur)}%`)
+              .fontSize(11)
+              .fontColor(this.shortSheetAccent())
+          }
+          .width('100%')
+
+          Slider({ value: this.shortBgBlur, min: 0, max: 100, step: 5, style: SliderStyle.InSet })
+            .width('100%')
+            .trackColor(this.shortSheetCardBorder())
+            .selectedColor(this.shortSheetAccent())
+            .blockColor(this.shortSheetAccent())
+            .onChange((value: number, mode: SliderChangeMode) => {
+              this.shortBgBlur = Math.round(value);
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                this.saveShortVideoPref('shortBgBlur', String(this.shortBgBlur));
+              }
+            })
+        }
+        .width('100%')
+
+        Column() {
+          Row() {
+            Text('明暗')
+              .fontSize(12)
+              .fontColor(this.shortSheetTextColor())
+            Blank()
+            Text(`${Math.round(this.shortBgDim)}%`)
+              .fontSize(11)
+              .fontColor(this.shortSheetAccent())
+          }
+          .width('100%')
+
+          Slider({ value: this.shortBgDim, min: 0, max: 100, step: 5, style: SliderStyle.InSet })
+            .width('100%')
+            .trackColor(this.shortSheetCardBorder())
+            .selectedColor(this.shortSheetAccent())
+            .blockColor(this.shortSheetAccent())
+            .onChange((value: number, mode: SliderChangeMode) => {
+              const v: number = Math.round(value);
+              this.shortBgDim = v;
+              if (v >= 100) {
+                // 100% = 关闭背景：停止正在进行的交叉淡入，直接纯黑
+                this.shortBgGen_++;
+                this.shortBgPending_ = 0;
+                this.shortBgBusy_ = false;
+                this.shortBgNext = '';
+                this.shortBgFade = 0;
+                this.shortBgIncoming = -1;
+              }
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                this.saveShortVideoPref('shortBgDim', String(this.shortBgDim));
+              }
+            })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .backgroundColor(this.shortSheetCardBg())
+      .borderRadius(14)
+      .border({ width: 1, color: this.shortSheetCardBorder() })
+      .margin({ top: 10 })
     }
     .width('100%')
     .padding({ left: 18, right: 18, top: 8, bottom: 18 })
@@ -12782,7 +12901,8 @@ struct VideoPlayerPage {
       }
       // ⭐ 关灯短视频背景：两层常驻图层交替交叉淡入。可见层图源永远不动，
       //    新封面只装进当前不可见的图层，等 onComplete 解码完再开始淡入。
-      if (this.isShortVideo() && (this.shortBgA.length > 0 || this.shortBgB.length > 0)) {
+      if (this.isShortVideo() && this.shortBgDim < 100
+        && (this.shortBgA.length > 0 || this.shortBgB.length > 0)) {
         Stack() {
           // 不透明垫底：当前旧背景。交叉淡入期间两层都半透明时，由它保证不透黑
           if (this.shortBgBack.length > 0) {
@@ -12810,15 +12930,19 @@ struct VideoPlayerPage {
               .zIndex(this.shortBgIncoming === 1 ? 2 : 1)
               .onComplete((): void => { this.onShortBgImageLoaded(); })
           }
-          // 系统磨砂毛玻璃：替代逐图 blur，同时压暗保证文字可读
+          // 背景磨砂：滑块控制 backdropBlur 半径 + 压暗透明度
           Column()
             .width('100%').height('100%')
-            .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.DARK })
-            .backgroundColor(`rgba(0,0,0,${this.loBgDim * 0.55})`)
+            .backdropBlur(this.shortBgBlurRadius())
+            .backgroundColor(`rgba(0,0,0,${this.shortBgDimOpacity()})`)
             .zIndex(3)
         }
         .width('100%').height('100%')
         .backgroundColor(Color.Black)
+      }
+      // 明暗 100% = 关闭背景（纯黑，不加载/不切换背景）
+      if (this.isShortVideo() && this.shortBgDim >= 100) {
+        Column().width('100%').height('100%').backgroundColor(Color.Black)
       }
       // 背景图（模糊/壁纸/纯色）
       if (this.videoBgMode === 'wallpaper' && !(this.isLightsOff && !this.lightsOffHideOnly)) {
