@@ -438,20 +438,44 @@ struct VideoPlayerPage {
     if (it && it.aspect !== undefined && it.aspect > 0) return it.aspect;
     return Number.isFinite(this.ar) && this.ar > 0 ? this.ar : 16 / 9;
   }
-  /** 按画幅算卡高：宽度铺满；画幅比屏幕高时按屏高封顶。不再扣 20vp —— 视频用 FIT 完整显示，空出区域交给模糊封面背景 */
+  /** 竖屏视频比例模式；横屏视频不受影响（固定 free） */
+  private shortRatioForAspect(a: number): string {
+    if (!(a > 0) || a >= 1) return 'free';
+    return (this.shortVideoRatio === 'height' || this.shortVideoRatio === 'width'
+      || this.shortVideoRatio === 'stretch') ? this.shortVideoRatio : 'free';
+  }
+  /** 卡高：free=按画幅完整显示；等高/等宽/拉伸=整屏（文字和控制仍留在屏内） */
+  private shortCardHForAspect(a: number): number {
+    if (this.shortRatioForAspect(a) === 'free') {
+      return Math.max(1, Math.min(this.ch, this.cw / a));
+    }
+    return Math.max(1, this.ch);
+  }
+  /** 视频画面矩形：free=完整 contain；等高=高度铺满；等宽=宽度铺满；拉伸=整屏（FIT 拉伸） */
+  private shortSurfaceWForAspect(a: number): number {
+    const mode: string = this.shortRatioForAspect(a);
+    if (mode === 'height') return Math.max(1, this.ch * a);
+    if (mode === 'width' || mode === 'stretch') return Math.max(1, this.cw);
+    return Math.max(1, Math.min(this.cw, this.ch * a));
+  }
+  private shortSurfaceHForAspect(a: number): number {
+    const mode: string = this.shortRatioForAspect(a);
+    if (mode === 'height' || mode === 'stretch') return Math.max(1, this.ch);
+    if (mode === 'width') return Math.max(1, this.cw / a);
+    return Math.max(1, Math.min(this.ch, this.cw / a));
+  }
   private shortAspectH(a: number): number {
-    const slotH: number = Math.min(this.ch, this.cw / a);
-    return Math.max(1, slotH);
+    return this.shortCardHForAspect(a);
   }
   private shortVideoAspect(): number {
     return this.shortItemAspect(this.shortItem());
   }
   private shortCardW(): number {
-    // 视频区左右铺满手机宽度（横竖屏一致）
+    // 卡片/文字/控制始终铺满手机宽度；画面矩形单独由 shortSurfaceWForAspect 决定
     return Math.max(1, this.cw);
   }
   private shortCardH(): number {
-    return this.shortAspectH(this.shortVideoAspect());
+    return this.shortCardHForAspect(this.shortVideoAspect());
   }
   private shortCardX(): number {
     return Math.max(0, (this.cw - this.shortCardW()) / 2);
@@ -463,11 +487,24 @@ struct VideoPlayerPage {
   private shortPlateAspect(): number {
     return this.shortSlideAspect > 0 ? this.shortSlideAspect : this.shortVideoAspect();
   }
+  private shortSurfaceW(): number {
+    return this.shortSurfaceWForAspect(this.shortPlateAspect());
+  }
+  private shortSurfaceH(): number {
+    return this.shortSurfaceHForAspect(this.shortPlateAspect());
+  }
+  private shortSurfaceX(): number {
+    return (this.cw - this.shortSurfaceW()) / 2;
+  }
+  private shortSurfaceY(): number {
+    return (this.ch - this.shortSurfaceH()) / 2;
+  }
+  /** 兼容旧调用：视频层高度/位置现在取实际画面矩形 */
   private shortPlateH(): number {
-    return this.shortAspectH(this.shortPlateAspect());
+    return this.shortSurfaceH();
   }
   private shortPlateY(): number {
-    return Math.max(0, (this.ch - this.shortPlateH()) / 2);
+    return this.shortSurfaceY();
   }
 
   /** ⭐ 关灯模式：视频 fit 放大填满屏幕（保留最小边距），XComponent 实际改尺寸重绘放大 */
@@ -504,9 +541,9 @@ struct VideoPlayerPage {
 
   /** ⭐ 常驻播放器层矩形：非全屏跟踪占位槽；全屏为整屏；进出全屏期间在两者间连续插值 */
   private ovRectX(): number {
-    // 短视频：常驻层固定在视频卡矩形；滑动位移由外层 .translate(shortDragY) 叠加
+    // 短视频：常驻层固定在画面矩形；滑动位移由外层 .translate(shortDragY) 叠加
     // （只平移、不改 surface 尺寸/裁剪面，避免黑屏）
-    if (this.isShortVideo()) return this.shortCardX();
+    if (this.isShortVideo()) return this.shortSurfaceX();
     if (this.fsEntering) return this.fsLerpSnapX;
     if (!this.fs) return this.ovX;
     if (this.fsLerpDir === 1) return this.fsLerpSnapX * (1 - this.fsLerpT());
@@ -522,7 +559,7 @@ struct VideoPlayerPage {
     return 0;
   }
   private ovRectW(): number {
-    if (this.isShortVideo()) return this.cw;
+    if (this.isShortVideo()) return this.shortSurfaceW();
     if (this.fsEntering) return Math.max(1, this.fsLerpSnapW);
     if (!this.fs) return Math.max(1, this.ovW);
     if (this.fsLerpDir === 1) return Math.max(1, this.fsLerpSnapW + (this.cw - this.fsLerpSnapW) * this.fsLerpT());
@@ -540,7 +577,7 @@ struct VideoPlayerPage {
   /** ⭐ 常驻层内视频实际尺寸（复刻各分支原 XComponent 尺寸表达式；⚠ 不可经 get xcW/xcH 取——getter 在普通方法中返回 undefined）
      进出全屏期间连续插值，NaN/非正值兜底防 surface 被杀 */
   private ovVideoW(): number {
-    if (this.isShortVideo()) return this.cw;
+    if (this.isShortVideo()) return this.shortSurfaceW();
     let t: number;
     if (this.fs) {
       // ⭐ 退出动画（dir=2）终点=非全屏目标尺寸（横屏=lsvw，竖屏=updatePortraitSize 已重算）：
@@ -647,7 +684,7 @@ struct VideoPlayerPage {
    *   ⇒ 正确的口径就是"播放器区域"：全屏时黑边属于播放器，弹幕应当铺满；非全屏时不得越出视频槽。
    */
   private ovDanmakuCW(): number {
-    if (this.isShortVideo()) return this.cw;
+    if (this.isShortVideo()) return this.shortSurfaceW();
     if (this.fs) return Math.max(1, this.cw);
     if (this.isLs || this.isLandscapeVertical) return Math.max(1, this.lsvw);
     if (this.isLightsOff && !this.isLandscapeVertical) return Math.max(1, this.loVideoWidth());
@@ -926,6 +963,13 @@ struct VideoPlayerPage {
   @State shortTextHidden: boolean = false
   /** 卡片文字显隐动画进度：1=完全显示，0=完全隐藏（配合透明度+下移） */
   @State shortTextAnim: number = 1
+  // ⭐ 短视频设置：竖屏比例 + 左下角按钮隐藏范围（多选 top/bottom/text）
+  @State shortVideoRatio: string = 'free' // free/height/width/stretch
+  @State shortHideScopes: string[] = ['text']
+  @State shortUiHidden: boolean = false
+  @State shortTopHidden: boolean = false
+  @State shortBottomHidden: boolean = false
+  @State shortSettingsSheetShow: boolean = false
   private shortGen: number = 0
   // ⭐ 下一条整链路预加载：提前取流 + 起转播站 + 预取首段（切换时直接接管，起播几乎无等待）
   private shortPreloadBridge_: DashPlayerBridge | null = null
@@ -2812,6 +2856,7 @@ struct VideoPlayerPage {
     }
     this.refreshDanmakuApiSource();
     this.loadDanmakuDisplaySettings();
+    this.loadShortVideoPrefs();
     logInfo('[VPP] 同步段继续（弹幕数据源改异步，不阻塞参数解析）');
 
     // ⭐ 同步获取显示方向与尺寸，确保首次 build() 使用正确的 isLs/cw/ch/lsvw（不等 async initW）
@@ -4224,12 +4269,118 @@ struct VideoPlayerPage {
     this.shortIndex = idx;
   }
 
-  /** 展开/收起卡片文字：透明度 + 轻微下移，避免瞬间切换 */
-  private toggleShortText(): void {
-    const next: boolean = !this.shortTextHidden;
+  /** 左下角按钮：按 shortHideScopes 一次隐藏/显示顶部栏、底部栏、标题简介 */
+  private shortScopeEnabled(scope: string): boolean {
+    return this.shortHideScopes.indexOf(scope) >= 0;
+  }
+
+  /** 短视频设置弹层的自适应颜色：浅色模式下用深字 + 白色磨砂卡片，深色模式用白字 */
+  private shortSheetTextColor(): string {
+    return this.isDarkMode ? '#FFFFFF' : '#111111';
+  }
+
+  private shortSheetHintColor(): string {
+    return this.isDarkMode ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.55)';
+  }
+
+  private shortSheetCardBg(): string {
+    return this.isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.62)';
+  }
+
+  private shortSheetCardBorder(): string {
+    return this.isDarkMode ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.10)';
+  }
+
+  private shortSheetSelectedBg(): string {
+    return this.isDarkMode ? 'rgba(183,227,58,0.16)' : 'rgba(183,227,58,0.26)';
+  }
+
+  private shortSheetAccent(): string {
+    return this.isDarkMode ? this.customThemeColor : '#5A8A00';
+  }
+
+  private applyShortHidden(hidden: boolean): void {
+    this.shortUiHidden = hidden;
+    this.shortTopHidden = hidden && this.shortScopeEnabled('top');
+    this.shortBottomHidden = hidden && this.shortScopeEnabled('bottom');
+    this.shortTextHidden = hidden && this.shortScopeEnabled('text');
+    this.shortTextAnim = this.shortTextHidden ? 0 : 1;
+  }
+
+  private toggleShortVideoBars(): void {
+    if (this.shortHideScopes.length === 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '未选择要隐藏的内容', duration: 1500 });
+      return;
+    }
+    const next: boolean = !this.shortUiHidden;
     this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseInOut }, () => {
-      this.shortTextHidden = next;
-      this.shortTextAnim = next ? 0 : 1;
+      this.applyShortHidden(next);
+    });
+  }
+
+  private async loadShortVideoPrefs(): Promise<void> {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const pref = await preferences.getPreferences(ctx, 'my_app_settings');
+      const ratio = await pref.get('shortVideoRatio', 'free') as string;
+      if (ratio === 'free' || ratio === 'height' || ratio === 'width' || ratio === 'stretch') {
+        this.shortVideoRatio = ratio;
+      }
+      const raw = await pref.get('shortHideScopes', '["text"]') as string;
+      try {
+        const arr = JSON.parse(raw) as string[];
+        if (Array.isArray(arr)) {
+          const valid: string[] = [];
+          for (const s of arr) {
+            if ((s === 'top' || s === 'bottom' || s === 'text') && valid.indexOf(s) < 0) {
+              valid.push(s);
+            }
+          }
+          this.shortHideScopes = valid.length > 0 ? valid : ['text'];
+        }
+      } catch (_) { }
+    } catch (e) {
+      logWarn(`[ShortVideo] 读取设置失败: ${errMsg(e)}`);
+    }
+  }
+
+  private saveShortVideoPref(key: string, value: string): void {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      preferences.getPreferences(ctx, 'my_app_settings').then((pref) => {
+        pref.put(key, value).then(() => {
+          pref.flush();
+        });
+      });
+    } catch (e) {
+      logError(`[ShortVideo] 保存设置失败: ${errMsg(e)}`);
+    }
+  }
+
+  private setShortVideoRatio(mode: string): void {
+    if (this.shortVideoRatio === mode) return;
+    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseInOut }, () => {
+      this.shortVideoRatio = mode;
+    });
+    this.saveShortVideoPref('shortVideoRatio', mode);
+  }
+
+  private toggleShortHideScope(scope: string): void {
+    const list: string[] = this.shortHideScopes.slice();
+    const idx: number = list.indexOf(scope);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    } else {
+      list.push(scope);
+    }
+    this.shortHideScopes = list;
+    this.saveShortVideoPref('shortHideScopes', JSON.stringify(list));
+    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
+      if (list.length === 0) {
+        this.applyShortHidden(false);
+      } else if (this.shortUiHidden) {
+        this.applyShortHidden(true);
+      }
     });
   }
 
@@ -4256,6 +4407,9 @@ struct VideoPlayerPage {
     this.shortBgFade = 1;
     this.shortTextHidden = false;
     this.shortTextAnim = 1;
+    this.shortUiHidden = false;
+    this.shortTopHidden = false;
+    this.shortBottomHidden = false;
     // 进入短视频卡片：完整显示（FIT），空出区域由模糊封面背景填充，不裁画面
     try {
       if (this.av) this.av.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT;
@@ -9755,6 +9909,142 @@ struct VideoPlayerPage {
   }
 
   @Builder
+  shortRatioCard(mode: string, title: string, hint: string) {
+    Column() {
+      Row() {
+        Text(title)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.shortVideoRatio === mode ? this.shortSheetAccent() : this.shortSheetTextColor())
+        Blank()
+        if (this.shortVideoRatio === mode) {
+          Image($r('app.media.checkmark_circle_fill'))
+            .width(16).height(16)
+            .fillColor(this.shortSheetAccent())
+        }
+      }
+      .width('100%')
+      Text(hint)
+        .fontSize(9)
+        .fontColor(this.shortSheetHintColor())
+        .margin({ top: 4 })
+        .maxLines(2)
+    }
+    .layoutWeight(1)
+    .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+    .borderRadius(14)
+    .backgroundColor(this.shortVideoRatio === mode ? this.shortSheetSelectedBg() : this.shortSheetCardBg())
+    .border({
+      width: 1,
+      color: this.shortVideoRatio === mode ? this.shortSheetAccent() : this.shortSheetCardBorder()
+    })
+    .onClick(() => { this.setShortVideoRatio(mode); })
+  }
+
+  @Builder
+  shortScopeRow(scope: string, title: string, hint: string) {
+    Row() {
+      Stack() {
+        if (this.shortScopeEnabled(scope)) {
+          Image($r('app.media.checkmark_circle_fill'))
+            .width(18).height(18)
+            .fillColor(this.shortSheetAccent())
+        }
+      }
+      .width(20).height(20)
+      Column() {
+        Text(title)
+          .fontSize(13)
+          .fontColor(this.shortSheetTextColor())
+          .fontWeight(FontWeight.Medium)
+        Text(hint)
+          .fontSize(9)
+          .fontColor(this.shortSheetHintColor())
+          .margin({ top: 3 })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      .margin({ left: 10 })
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+    .borderRadius(14)
+    .backgroundColor(this.shortSheetCardBg())
+    .border({
+      width: 1,
+      color: this.shortScopeEnabled(scope) ? this.shortSheetAccent() : this.shortSheetCardBorder()
+    })
+    .onClick(() => { this.toggleShortHideScope(scope); })
+  }
+
+  /** 短视频设置弹层内容：竖屏比例 + 左下角按钮隐藏范围（多选） */
+  @Builder
+  shortSettingsSheetContent() {
+    Column() {
+      Row() {
+        Text('短视频设置')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.shortSheetTextColor())
+        Blank()
+        Text('完成')
+          .fontSize(14)
+          .fontColor(this.shortSheetAccent())
+          .onClick(() => { this.shortSettingsSheetShow = false; })
+      }
+      .width('100%')
+      .padding({ top: 6, bottom: 12 })
+
+      Text('竖屏视频比例')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.shortSheetTextColor())
+        .width('100%')
+      Text('只作用于竖屏视频；横屏保持完整显示 + 模糊背景')
+        .fontSize(9.5)
+        .fontColor(this.shortSheetHintColor())
+        .width('100%')
+        .margin({ top: 3 })
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          this.shortRatioCard('free', '自由', '原比例 · 不裁')
+          this.shortRatioCard('height', '等高', '高度铺满 · 可能裁两侧')
+        }
+        .width('100%')
+        Row({ space: 8 }) {
+          this.shortRatioCard('width', '等宽', '宽度铺满 · 可能裁上下')
+          this.shortRatioCard('stretch', '拉伸', '铺满 · 比例可能变形')
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .margin({ top: 10 })
+
+      Text('左下角按钮隐藏范围')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.shortSheetTextColor())
+        .width('100%')
+        .margin({ top: 16 })
+      Text('可多选；左侧圆钮始终显示，用于恢复')
+        .fontSize(9.5)
+        .fontColor(this.shortSheetHintColor())
+        .width('100%')
+        .margin({ top: 3 })
+      Column({ space: 7 }) {
+        this.shortScopeRow('top', '顶部栏', 'UP 胶囊 / 关注 / 右侧互动胶囊')
+        this.shortScopeRow('bottom', '底部栏', '底部胶囊 + 右侧设置按钮')
+        this.shortScopeRow('text', '标题简介', '标题、简介、标签和播放数据')
+      }
+      .width('100%')
+      .margin({ top: 10 })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: 18 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   buildShortVideoChrome() {
     Stack() {
       // ⭐ 全屏手势层：卡片以外的空白区域也要能上下滑切换。
@@ -9807,6 +10097,9 @@ struct VideoPlayerPage {
       }
       .width(this.shortUpW() + 16).height(56)
       .position({ x: 4, y: this.shortTopY() })
+      .opacity(this.shortTopHidden ? 0 : 1)
+      .translate({ y: this.shortTopHidden ? -14 : 0 })
+      .hitTestBehavior(this.shortTopHidden ? HitTestMode.None : HitTestMode.Default)
 
       // 关注：独立圆形玻璃按钮，直径 = 左侧胶囊高度 40
       Stack() {
@@ -9819,6 +10112,9 @@ struct VideoPlayerPage {
       }
       .width(56).height(56)
       .position({ x: this.shortFollowX(), y: this.shortTopY() })
+      .opacity(this.shortTopHidden ? 0 : 1)
+      .translate({ y: this.shortTopHidden ? -14 : 0 })
+      .hitTestBehavior(this.shortTopHidden ? HitTestMode.None : HitTestMode.Default)
 
       Stack() {
         HdsGlassBar({
@@ -9830,6 +10126,9 @@ struct VideoPlayerPage {
       }
       .width(this.shortStatsW() + 16).height(56)
       .position({ x: this.cw - 4 - (this.shortStatsW() + 16), y: this.shortTopY() })
+      .opacity(this.shortTopHidden ? 0 : 1)
+      .translate({ y: this.shortTopHidden ? -14 : 0 })
+      .hitTestBehavior(this.shortTopHidden ? HitTestMode.None : HitTestMode.Default)
 
       Stack() {
         HdsGlassBar({
@@ -9841,19 +10140,22 @@ struct VideoPlayerPage {
       }
       .width(this.shortBottomW() + 16).height(72)
       .position({ x: this.shortBottomX() - 8, y: this.shortBottomY() })
+      .opacity(this.shortBottomHidden ? 0 : 1)
+      .translate({ y: this.shortBottomHidden ? 16 : 0 })
+      .hitTestBehavior(this.shortBottomHidden ? HitTestMode.None : HitTestMode.Default)
 
-      // 底栏左侧的圆形玻璃按钮：展开/收起卡片文字（44 直径，收起时图标翻转 180°）
+      // 底栏左侧圆形玻璃按钮：按设置里的范围隐藏/显示顶部栏、底部栏、标题简介
       Stack() {
         HdsGlassBar({
           barWidth: 44, barHeight: 44, contentPadding: 4,
           hitThrough: false,
-          onButtonClick: (): void => { this.toggleShortText(); }
+          onButtonClick: (): void => { this.toggleShortVideoBars(); }
         }) {
           Row() {
             Image($r('app.media.trash_fzankai'))
               .width(22).height(22)
-              .fillColor(this.shortTextHidden ? 'rgba(255,255,255,0.6)' : '#FFFFFF')
-              .rotate({ angle: this.shortTextHidden ? 0 : 180 })
+              .fillColor(this.shortUiHidden ? 'rgba(255,255,255,0.6)' : '#FFFFFF')
+              .rotate({ angle: this.shortUiHidden ? 0 : 180 })
           }
           .width(44).height('100%')
           .justifyContent(FlexAlign.Center)
@@ -9862,6 +10164,40 @@ struct VideoPlayerPage {
       }
       .width(60).height(60)
       .position({ x: this.shortBottomX() - 60, y: this.shortBottomY() + 6 })
+
+      // 底栏右侧圆形玻璃按钮：短视频设置；与左侧文字按钮左右对称
+      Stack() {
+        HdsGlassBar({
+          barWidth: 44, barHeight: 44, contentPadding: 4,
+          hitThrough: false,
+          onButtonClick: (): void => { this.shortSettingsSheetShow = true; }
+        }) {
+          Row() {
+            Image($r('app.media.ic_short_settings'))
+              .width(22).height(22)
+              .fillColor('#FFFFFF')
+          }
+          .width(44).height('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+        }
+      }
+      .width(60).height(60)
+      .position({ x: this.shortBottomX() + this.shortBottomW(), y: this.shortBottomY() + 6 })
+      .opacity(this.shortBottomHidden ? 0 : 1)
+      .translate({ y: this.shortBottomHidden ? 16 : 0 })
+      .hitTestBehavior(this.shortBottomHidden ? HitTestMode.None : HitTestMode.Default)
+
+      // ⭐ 短视频设置弹层：独立挂载点 + 独立状态；材质与「更多」弹窗一致，不影响其他弹窗
+      Column().width(1).height(1).opacity(0).hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.shortSettingsSheetShow, this.shortSettingsSheetContent(), {
+          height: SheetSize.FIT_CONTENT,
+          backgroundColor: Color.Transparent,
+          systemMaterial: MaterialUtil.sheetMaterial(),
+          dragBar: true,
+          showClose: false,
+          onDisappear: () => { this.shortSettingsSheetShow = false; }
+        })
     }
     .width('100%').height('100%')
   }
