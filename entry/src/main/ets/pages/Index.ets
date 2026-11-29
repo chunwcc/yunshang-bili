@@ -14,10 +14,10 @@ import { HomeChannelContainer, CHANNEL_TABS, ChannelTabDef } from '../components
 import { window, LengthMetrics, curves, display } from '@kit.ArkUI';
 import { VibrateUtils } from '../utils/VibrateUtils';
 import { preferences } from '@kit.ArkData';
-import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { common, ConfigurationConstant, bundleManager } from '@kit.AbilityKit';
 import { motion } from '@kit.MultimodalAwarenessKit';
 import { logInfo, logWarn, logError } from '../utils/Logger';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { FloatingVideoButton } from '../components/FloatingVideoButton';
 import { StatusBarUtils } from '../utils/StatusBarUtils';
 import { loadWallpaperModes } from '../utils/WallpaperTheme';
@@ -31,6 +31,9 @@ const PAGE_HOME: number = 0;
 const PAGE_DYN: number = 1;
 const PAGE_MSG: number = 2;
 const PAGE_PROFILE: number = 3;
+
+/** 冷启动开屏动画只播放一次（页面重建/热启动不重播） */
+let splashPlayed: boolean = false;
 
 @Entry
 @Component({ freezeWhenInactive: true })
@@ -78,6 +81,20 @@ struct Index {
   @State isLandscape: boolean = false;
   // 智感握姿：左手持握为 true，右手为 false
   @State leftHanded: boolean = false;
+  // ⭐ 冷启动开屏动画（图标跟随用户选择的桌面图标）
+  @State splashVisible: boolean = true;
+  @State splashIconReady: boolean = false;
+  @State splashScale: number = 0.72;
+  @State splashAlpha: number = 0;
+  @State splashRotate: number = -8;
+  @State splashTextAlpha: number = 0;
+  @State splashTextOffset: number = 12;
+  @State splashOverlayAlpha: number = 1;
+  @StorageLink('appIconStyle') appIconStyle: string = 'new_black';
+  private splashStarted: boolean = false;
+  private splashTimer: number = -1;
+  private splashEndTimer: number = -1;
+  private splashFallbackTimer: number = -1;
   // ⭐ 页面切换缩放+淡入动画状态
   @State pageScale0: number = 1;
   @State pageOpacity0: number = 1;
@@ -220,7 +237,98 @@ struct Index {
     }
   }
 
+  private splashIcon(): Resource {
+    switch (this.appIconStyle) {
+      case 'new_white':
+        return $r('app.media.icon_splash_new_white');
+      case 'old_pastel':
+        return $r('app.media.icon_splash_old_pastel');
+      case 'old_orange':
+        return $r('app.media.icon_splash_old_orange');
+      default:
+        return $r('app.media.icon_splash_new_black');
+    }
+  }
+
+  /** 读取用户选择的图标（preferences 优先 + 系统备用图标兜底），然后播放开屏动画 */
+  private async loadSplashIcon(): Promise<void> {
+    let stored: string = '';
+    try {
+      const uiContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const pref = await preferences.getPreferences(uiContext, 'my_app_settings');
+      const value = await pref.get('appIconStyle', '') as string;
+      if (value && value.length > 0) stored = value;
+    } catch (err) {
+      logWarn(`[Index] 读取开屏图标失败: ${err}`);
+    }
+    let systemName: string = 'new_black';
+    try {
+      if (deviceInfo.apiAvailable('26.0.0')) {
+        const list: Array<bundleManager.AlternateIconInfo> = await bundleManager.getAlternateIcons();
+        const enabled = list.find((item: bundleManager.AlternateIconInfo) => item.enabled);
+        systemName = enabled ? enabled.iconName : 'new_black';
+      }
+    } catch (err) {
+      logWarn(`[Index] 读取系统备用图标失败: ${err}`);
+    }
+    // 用户选择优先；没有偏好记录（如清过数据）时才用系统当前状态
+    const name: string = stored.length > 0 ? stored : systemName;
+    this.appIconStyle = name;
+    AppStorage.setOrCreate('appIconStyle', name);
+    // 安装/更新后系统可能把备用图标重置为默认：启动时补一次，保证桌面与开屏一致
+    if (stored.length > 0 && systemName !== stored && deviceInfo.apiAvailable('26.0.0')) {
+      try {
+        await bundleManager.setAlternateIcon(stored === 'new_black' ? '' : stored);
+        logInfo(`[Index] 启动恢复应用图标: ${stored}`);
+      } catch (err) {
+        logWarn(`[Index] 启动恢复应用图标失败: ${err}`);
+      }
+    }
+    this.splashIconReady = true;
+    this.startSplashAnimation();
+  }
+
+  private startSplashAnimation(): void {
+    if (this.splashStarted) return;
+    this.splashStarted = true;
+    if (this.splashFallbackTimer >= 0) {
+      clearTimeout(this.splashFallbackTimer);
+      this.splashFallbackTimer = -1;
+    }
+    this.getUIContext().animateTo({ duration: 560, curve: curves.springMotion(0.35, 0.85) }, () => {
+      this.splashScale = 1;
+      this.splashAlpha = 1;
+      this.splashRotate = 0;
+    });
+    this.getUIContext().animateTo({ duration: 360, delay: 220, curve: Curve.EaseOut }, () => {
+      this.splashTextAlpha = 1;
+      this.splashTextOffset = 0;
+    });
+    this.splashTimer = setTimeout(() => {
+      this.getUIContext().animateTo({ duration: 320, curve: Curve.EaseInOut }, () => {
+        this.splashOverlayAlpha = 0;
+      });
+      this.splashEndTimer = setTimeout(() => {
+        this.splashVisible = false;
+      }, 340);
+    }, 1050);
+  }
+
   async aboutToAppear() {
+    // ⭐ 冷启动开屏：只播一次；图标选择独立读取，不阻塞下面的设置加载
+    if (splashPlayed) {
+      this.splashVisible = false;
+    } else {
+      splashPlayed = true;
+      this.loadSplashIcon();
+      // 兜底：图标读取异常时也保证开屏能结束
+      this.splashFallbackTimer = setTimeout(() => {
+        if (!this.splashStarted) {
+          this.splashIconReady = true;
+          this.startSplashAnimation();
+        }
+      }, 1500);
+    }
     // ⭐ 标题栏延迟挂载：安全区/布局未稳定前不创建标题栏材质组件（首帧即空），
     //    350ms 后再渲染，让材质直接成像在正确位置，杜绝横屏更明显的首帧错位残影
     this.titleBarReady = false;
@@ -620,6 +728,9 @@ AppStorage.setOrCreate('shrinkWindowSize', storedShrinkWindowSize);
   }
 
   aboutToDisappear(): void {
+    if (this.splashTimer >= 0) clearTimeout(this.splashTimer);
+    if (this.splashEndTimer >= 0) clearTimeout(this.splashEndTimer);
+    if (this.splashFallbackTimer >= 0) clearTimeout(this.splashFallbackTimer);
     if (this.smartGripEnabled) {
       try {
         motion.off('holdingHandChanged');
@@ -1186,8 +1297,69 @@ AppStorage.setOrCreate('shrinkWindowSize', storedShrinkWindowSize);
     })
   }
 
+  /** 冷启动开屏：背景与系统启动窗口同色，图标/光晕/文字依次入场 */
+  @Builder
+  SplashOverlay() {
+    Stack() {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.start_window_background'))
+
+      Column() {
+        if (this.splashIconReady) {
+          Image(this.splashIcon())
+            .width(124)
+            .height(124)
+            .borderRadius(30)
+            .objectFit(ImageFit.Cover)
+            .scale({ x: this.splashScale, y: this.splashScale })
+            .rotate({ angle: this.splashRotate })
+            .opacity(this.splashAlpha)
+            .shadow({ radius: 28, color: '#33000000', offsetY: 14 })
+        }
+        Column() {
+          Text() {
+            Span('YSTX')
+            Span('.').fontColor(this.customThemeColor)
+          }
+          .fontSize(52)
+          .fontWeight(900)
+          .fontStyle(FontStyle.Italic)
+          .letterSpacing(10)
+          .fontColor($r('app.color.color_primary_text'))
+          .textShadow({
+            radius: 16,
+            color: this.isDarkMode ? '#66000000' : '#1F000000',
+            offsetX: 0,
+            offsetY: 8
+          })
+          Row()
+            .width(36)
+            .height(3)
+            .borderRadius(1.5)
+            .backgroundColor(this.customThemeColor)
+            .margin({ top: 10 })
+        }
+        .alignItems(HorizontalAlign.Center)
+        .opacity(this.splashTextAlpha)
+        .translate({ y: this.splashTextOffset })
+        .margin({ top: 24 })
+      }
+      .justifyContent(FlexAlign.Center)
+      .width('100%')
+      .height('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .opacity(this.splashOverlayAlpha)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .zIndex(10000)
+  }
+
   build() {
-    HdsNavigation() {
+    Stack() {
+      HdsNavigation() {
       Stack() {
           // 全局背景（wallpaper 层）
         if (!this.wallpaperReady) {
@@ -1454,6 +1626,13 @@ AppStorage.setOrCreate('shrinkWindowSize', storedShrinkWindowSize);
     // ★ 绑定各页面的 Scroller，让 HdsNavigation 感知滚动
     .bindToScrollable([this.homeScroller, this.discoverScroller])
     .ignoreLayoutSafeArea()
+    .width('100%')
+    .height('100%')
+
+      if (this.splashVisible) {
+        this.SplashOverlay()
+      }
+    }
     .width('100%')
     .height('100%')
   }

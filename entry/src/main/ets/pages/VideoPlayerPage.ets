@@ -924,6 +924,8 @@ struct VideoPlayerPage {
   @State shortBgFade: number = 1
   /** 隐藏卡片文字（标题/简介/标签/时间/播放/弹幕），底部左侧圆形玻璃按钮切换 */
   @State shortTextHidden: boolean = false
+  /** 卡片文字显隐动画进度：1=完全显示，0=完全隐藏（配合透明度+下移） */
+  @State shortTextAnim: number = 1
   private shortGen: number = 0
   // ⭐ 下一条整链路预加载：提前取流 + 起转播站 + 预取首段（切换时直接接管，起播几乎无等待）
   private shortPreloadBridge_: DashPlayerBridge | null = null
@@ -4222,6 +4224,15 @@ struct VideoPlayerPage {
     this.shortIndex = idx;
   }
 
+  /** 展开/收起卡片文字：透明度 + 轻微下移，避免瞬间切换 */
+  private toggleShortText(): void {
+    const next: boolean = !this.shortTextHidden;
+    this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseInOut }, () => {
+      this.shortTextHidden = next;
+      this.shortTextAnim = next ? 0 : 1;
+    });
+  }
+
   private enterShortVideoMode(): void {
     if (this.isPgc_ || !this.vi.bvid) return;
     this.buildShortFeed();
@@ -4244,6 +4255,7 @@ struct VideoPlayerPage {
     this.shortBgCur = this.vi.cover;
     this.shortBgFade = 1;
     this.shortTextHidden = false;
+    this.shortTextAnim = 1;
     // 进入短视频卡片：铺满卡片（竖屏视频按宽铺满，超出的上下部分裁掉，不留黑边）
     try {
       if (this.av) this.av.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT_CROP;
@@ -9627,33 +9639,33 @@ struct VideoPlayerPage {
             Column().width('100%').height('100%').backgroundColor('#111318')
           }
         }
-        if (!this.shortTextHidden) {
-          Column() {
-            Text(this.shortNeighborTitle(dir))
-              .fontSize(15).fontWeight(FontWeight.Bold).fontColor(Color.White)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-              .textShadow({ radius: 9, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
-            if (this.shortNeighborOwner(dir).length > 0) {
-              Text(this.shortNeighborOwner(dir))
-                .fontSize(11).fontColor('rgba(255,255,255,0.86)')
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%').margin({ top: 4 })
-                .textShadow({ radius: 7, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
-            }
-            if (this.shortNeighborMeta(dir).length > 0) {
-              Text(this.shortNeighborMeta(dir))
-                .fontSize(9).fontColor('rgba(255,255,255,0.68)')
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%').margin({ top: 3 })
-                .textShadow({ radius: 7, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
-            }
+        Column() {
+          Text(this.shortNeighborTitle(dir))
+            .fontSize(15).fontWeight(FontWeight.Bold).fontColor(Color.White)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textShadow({ radius: 9, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
+          if (this.shortNeighborOwner(dir).length > 0) {
+            Text(this.shortNeighborOwner(dir))
+              .fontSize(11).fontColor('rgba(255,255,255,0.86)')
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%').margin({ top: 4 })
+              .textShadow({ radius: 7, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
           }
-          .width('100%')
-          .padding({ left: 16, right: 16, bottom: 20 })
-          .alignItems(HorizontalAlign.Start)
+          if (this.shortNeighborMeta(dir).length > 0) {
+            Text(this.shortNeighborMeta(dir))
+              .fontSize(9).fontColor('rgba(255,255,255,0.68)')
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%').margin({ top: 3 })
+              .textShadow({ radius: 7, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
+          }
         }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 20 })
+        .alignItems(HorizontalAlign.Start)
+        .opacity(this.shortTextAnim)
+        .translate({ y: (1 - this.shortTextAnim) * 10 })
       }
       .width(this.shortCardW()).height(this.shortNeighborH(dir))
       .position({ x: this.shortCardX(), y: this.shortNeighborY(dir) })
@@ -9688,12 +9700,14 @@ struct VideoPlayerPage {
           .opacity(this.shortSlideCoverOpacity)
           .hitTestBehavior(HitTestMode.None)
       }
-      if (!this.shortTextHidden && !this.shortSettling) {
+      if (!this.shortSettling) {
         Stack({ alignContent: Alignment.BottomStart }) {
           this.shortCardInfo()
         }
         .width('100%').height('100%')
         .hitTestBehavior(HitTestMode.None)
+        .opacity(this.shortTextAnim)
+        .translate({ y: (1 - this.shortTextAnim) * 14 })
       }
 
       if (!this.play && !this.shortSettling) {
@@ -9833,7 +9847,7 @@ struct VideoPlayerPage {
         HdsGlassBar({
           barWidth: 44, barHeight: 44, contentPadding: 4,
           hitThrough: false,
-          onButtonClick: (): void => { this.shortTextHidden = !this.shortTextHidden; }
+          onButtonClick: (): void => { this.toggleShortText(); }
         }) {
           Row() {
             Image($r('app.media.trash_fzankai'))

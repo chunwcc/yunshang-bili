@@ -1,6 +1,6 @@
 ﻿// ProfilePage.ets - 显示壁纸 + 消除白边（透明背景 + expandSafeArea）
-import { common, ConfigurationConstant } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { common, ConfigurationConstant, bundleManager } from '@kit.AbilityKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { logInfo, logWarn, logError } from '../utils/Logger';
 import { hdsMaterial } from '@kit.UIDesignKit';
 import { VibrateUtils } from '../utils/VibrateUtils';
@@ -29,6 +29,19 @@ interface ActionButton {
   fontColor: string;
   action: () => void;
 }
+
+interface AppIconOption {
+  name: string;
+  label: string;
+}
+
+/** 应用图标选项：name 必须与 AppScope/app.json5 的 alternateIcons.name 一致；new_black 是默认图标 */
+const APP_ICON_OPTIONS: AppIconOption[] = [
+  { name: 'new_black', label: '新·黑色' },
+  { name: 'new_white', label: '新·白色' },
+  { name: 'old_pastel', label: '旧·粉蓝' },
+  { name: 'old_orange', label: '旧·橙色' }
+];
 
 const QUALITY_LIST: QualityItem[] = [
   { qn: 16, label: '360P' },
@@ -188,6 +201,7 @@ export struct ProfilePage {
   @State isPersonalizationSheetShow: boolean = false;
   @State isCardStyleSheetShow: boolean = false;
   @State isAppScaleSheetShow: boolean = false;
+  @State isIconSheetShow: boolean = false;
   /** 应用比例调节（跟随系统 / 自定义界面缩放+文字大小） */
   @State appScaleMode: string = SCALE_MODE_SYSTEM;
   /** 调整过滑杆但未点「保持并重启」 */
@@ -231,6 +245,7 @@ export struct ProfilePage {
   @StorageLink('hideStatusBar') hideStatusBar: boolean = true;
   @StorageLink('showRefreshSeparator') showRefreshSeparator: boolean = true;
   @StorageLink('phoneLayoutToggle') phoneLayoutToggle: boolean = false;
+  @StorageLink('appIconStyle') appIconStyle: string = 'new_black';
   @StorageLink('shrinkVideoOnScroll') shrinkVideoOnScroll: boolean = false;
   // ⭐ 消息页 Tab 自动隐藏（默认关闭）
   @StorageLink('msgTabAutoHide') msgTabAutoHide: boolean = false;
@@ -520,6 +535,7 @@ export struct ProfilePage {
 
   async aboutToAppear(): Promise<void> {
     await this.loadSettings();
+    this.restoreIconStyle(); // ⭐ 恢复备用图标选择（API 26+；失败不影响页面）
     await this.getStatusBarHeight();
     this.listenOrientationChange();
     this.restoreCachedProfile(); // ⭐ 冷启动先显示缓存资料
@@ -1082,6 +1098,197 @@ export struct ProfilePage {
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 14, bottom: 28 })
+  }
+
+  /** 系统是否支持备用应用图标（API 26 起） */
+  private iconSwitchSupported(): boolean {
+    try {
+      return deviceInfo.apiAvailable('26.0.0');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private iconPreview(name: string): Resource {
+    switch (name) {
+      case 'new_white':
+        return $r('app.media.icon_preview_new_white');
+      case 'old_pastel':
+        return $r('app.media.icon_preview_old_pastel');
+      case 'old_orange':
+        return $r('app.media.icon_preview_old_orange');
+      default:
+        return $r('app.media.icon_preview_new_black');
+    }
+  }
+
+  private iconStyleSubtitle(): string {
+    const option = APP_ICON_OPTIONS.find((item: AppIconOption) => item.name === this.appIconStyle);
+    return option ? `桌面图标 · ${option.label}` : '桌面图标样式';
+  }
+
+  /** 切换应用图标：默认图标（new_black）用空串取消备用图标 */
+  private applyIconStyle(name: string): void {
+    if (!this.iconSwitchSupported()) {
+      this.showToast('当前系统版本不支持切换应用图标');
+      return;
+    }
+    const alternateName: string = name === 'new_black' ? '' : name;
+    try {
+      bundleManager.setAlternateIcon(alternateName).then(() => {
+        this.appIconStyle = name;
+        AppStorage.setOrCreate('appIconStyle', name);
+        this.saveAppIconStyle(name);
+        this.showToast('已切换应用图标');
+        logInfo(`[Profile] 应用图标切换为 ${name}`);
+      }).catch((err: BusinessError) => {
+        logError(`[Profile] 切换应用图标失败: ${err.code} ${err.message}`);
+        this.showToast('切换失败，请稍后重试');
+      });
+    } catch (err) {
+      logError(`[Profile] 调用切换应用图标失败: ${err}`);
+      this.showToast('切换失败，请稍后重试');
+    }
+  }
+
+  private async saveAppIconStyle(name: string): Promise<void> {
+    try {
+      if (!this.dataPreferences) {
+        const uiContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        this.dataPreferences = await preferences.getPreferences(uiContext, 'my_app_settings');
+      }
+      await this.dataPreferences.put('appIconStyle', name);
+      await this.dataPreferences.flush();
+    } catch (err) {
+      logError(`[Profile] 保存应用图标选择失败: ${err}`);
+    }
+  }
+
+  /** 启动/进页面时恢复选择；系统若被重置则重新应用（无变化时不重复调用） */
+  private async restoreIconStyle(): Promise<void> {
+    if (!this.iconSwitchSupported()) return;
+    try {
+      let stored: string = 'new_black';
+      if (this.dataPreferences) {
+        const value = await this.dataPreferences.get('appIconStyle', 'new_black') as string;
+        if (value && value.length > 0) stored = value;
+      }
+      this.appIconStyle = stored;
+      AppStorage.setOrCreate('appIconStyle', stored);
+      const list: Array<bundleManager.AlternateIconInfo> = await bundleManager.getAlternateIcons();
+      const enabled = list.find((item: bundleManager.AlternateIconInfo) => item.enabled);
+      const current: string = enabled ? enabled.iconName : 'new_black';
+      if (current !== stored) {
+        await bundleManager.setAlternateIcon(stored === 'new_black' ? '' : stored);
+        logInfo(`[Profile] 恢复应用图标: ${stored}`);
+      }
+    } catch (err) {
+      logWarn(`[Profile] 恢复应用图标失败: ${err}`);
+    }
+  }
+
+  /** 打开选择弹层时与系统状态对齐 */
+  private async syncIconStyle(): Promise<void> {
+    if (!this.iconSwitchSupported()) return;
+    try {
+      const list: Array<bundleManager.AlternateIconInfo> = await bundleManager.getAlternateIcons();
+      const enabled = list.find((item: bundleManager.AlternateIconInfo) => item.enabled);
+      const name: string = enabled ? enabled.iconName : 'new_black';
+      if (name !== this.appIconStyle) {
+        this.appIconStyle = name;
+        AppStorage.setOrCreate('appIconStyle', name);
+      }
+    } catch (err) {
+      logWarn(`[Profile] 读取应用图标失败: ${err}`);
+    }
+  }
+
+  @Builder
+  IconSheetContent() {
+    Column() {
+      Row() {
+        Column() {
+          Text('应用图标')
+            .fontSize(18)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.isDarkMode ? '#FFFFFF' : '#000000')
+          Text('选择后桌面图标立即切换')
+            .fontSize(11)
+            .fontColor(this.isDarkMode ? '#AAAAAA' : '#000000')
+            .margin({ top: 4 })
+        }
+        .alignItems(HorizontalAlign.Start)
+        Blank()
+        Text('完成')
+          .fontSize(14)
+          .fontColor(this.customThemeColor)
+          .onClick(() => { this.isIconSheetShow = false; })
+      }
+      .width('100%')
+      .margin({ top: 4, bottom: 18 })
+
+      Column({ space: 12 }) {
+        Row({ space: 12 }) {
+          this.IconOptionCard(APP_ICON_OPTIONS[0])
+          this.IconOptionCard(APP_ICON_OPTIONS[1])
+        }
+        .width('100%')
+        Row({ space: 12 }) {
+          this.IconOptionCard(APP_ICON_OPTIONS[2])
+          this.IconOptionCard(APP_ICON_OPTIONS[3])
+        }
+        .width('100%')
+      }
+      .width('100%')
+
+      if (!this.iconSwitchSupported()) {
+        Text('当前系统版本不支持切换应用图标（需 API 26 及以上）')
+          .fontSize(11)
+          .fontColor('#E84040')
+          .margin({ top: 12 })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 20, right: 20, top: 12, bottom: 20 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  IconOptionCard(option: AppIconOption) {
+    Column() {
+      Stack() {
+        Image(this.iconPreview(option.name))
+          .width(72)
+          .height(72)
+          .borderRadius(18)
+          .objectFit(ImageFit.Cover)
+        if (this.appIconStyle === option.name) {
+          Image($r('app.media.checkmark_circle_fill'))
+            .width(20)
+            .height(20)
+            .fillColor(this.customThemeColor)
+            .position({ x: 56, y: 56 })
+        }
+      }
+      .width(76)
+      .height(76)
+
+      Text(option.label)
+        .fontSize(13)
+        .fontWeight(this.appIconStyle === option.name ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(this.isDarkMode ? '#FFFFFF' : '#000000')
+        .margin({ top: 8 })
+    }
+    .layoutWeight(1)
+    .padding({ top: 14, bottom: 14 })
+    .backgroundColor(this.isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.70)')
+    .borderRadius(20)
+    .border({
+      width: 2,
+      color: this.appIconStyle === option.name ? this.customThemeColor : 'transparent'
+    })
+    .onClick(() => { this.applyIconStyle(option.name); })
   }
 
   @Builder
@@ -2478,6 +2685,77 @@ export struct ProfilePage {
                     dismissSheetAction.dismiss();
                   }
                 }
+              })
+
+              Divider()
+                .height(1)
+                .width('100%')
+                .color(this.isDarkMode ? '#3C3C3E' : '#E0E0E0')
+                .margin({ top: 2, bottom: 2 })
+
+              // ── 应用图标（应用比例调节下方） ──
+              Stack() {
+                Row() {
+                  Row()
+                    .width('100%')
+                    .height('100%')
+                    .borderRadius(17)
+                    .backgroundColor(this.pressedHighlightId === '应用图标' ? 'rgba(124,124,124,0.4)' : 'transparent')
+                    .animation({ duration: 250, curve: Curve.Friction })
+                    .clickEffect({ level: 2, scale: 0.93 })
+                }
+                  .width('100%')
+                  .height('100%')
+
+                Row() {
+                  Image(this.iconPreview(this.appIconStyle))
+                    .width(24).height(24)
+                    .borderRadius(7)
+                    .objectFit(ImageFit.Cover)
+                    .margin({ right: 14 })
+                  Column() {
+                    Text('应用图标')
+                      .fontSize(16)
+                      .fontColor(this.isDarkMode ? '#E5E5E5' : '#000000')
+                      .fontWeight(FontWeight.Medium)
+                      .margin({ bottom: 6 })
+                    Text(this.iconStyleSubtitle())
+                      .fontSize(11)
+                      .fontColor(this.isDarkMode ? '#BBBBBB' : '#000000')
+                      .fontWeight(FontWeight.Normal)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  Blank()
+                  Circle()
+                    .width(8)
+                    .height(8)
+                    .fill(this.isDarkMode ? '#E5E5E5' : '#000000')
+                    .margin({ right: 19 })
+                }
+                .width('100%')
+                .height('100%')
+                .padding({ left: 12, right: 12 })
+                .clickEffect({ level: 2, scale: 0.93 })
+              }
+              .width('100%')
+              .height(64)
+              .padding({ left: 6, right: 6, top: 10, bottom: 10 })
+              .onTouch((e: TouchEvent) => {
+                if (e.type === TouchType.Down) {
+                  this.pressedHighlightId = '应用图标';
+                } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+                  this.pressedHighlightId = '';
+                }
+              })
+              .onClick(() => {
+                this.isIconSheetShow = true;
+                this.syncIconStyle();
+              })
+              .bindSheet($$this.isIconSheetShow, this.IconSheetContent(), {
+                height: '52%',
+                dragBar: false,
+                showClose: false,
+                backgroundColor: this.isDarkMode ? '#1C1C1E' : '#F5F5F5'
               })
             }
             .width('100%')
