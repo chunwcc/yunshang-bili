@@ -965,10 +965,22 @@ struct VideoPlayerPage {
   @State shortSlideCoverOpacity: number = 1
   @State shortSlideAspect: number = 0
   private shortSlideGen: number = 0
-  // ⭐ 关灯短视频背景交叉淡入：切换时新封面压着旧封面淡入，避免背景硬跳
-  @State shortBgPrev: string = ''
-  @State shortBgCur: string = ''
-  @State shortBgFade: number = 1
+  // ⭐ 关灯短视频背景：两层常驻图层交替做交叉淡入。可见层的图源永不替换，
+  //    新封面只装进当前不可见的图层，等它 onComplete 解码完再开始淡入。
+  @State shortBgA: string = ''
+  @State shortBgB: string = ''
+  /** 不透明的旧背景垫底：两层交叉时永远不会透出黑色 */
+  @State shortBgBack: string = ''
+  /** 0=A 层可见，1=B 层可见 */
+  @State shortBgActive: number = 0
+  /** 正在淡入的层：0=A，1=B，-1=没有。旧层保持 opacity=1 垫底，避免两层都半透明时透出黑色 */
+  @State shortBgIncoming: number = -1
+  @State shortBgFade: number = 0
+  /** 待切换的背景封面：先记住，等新视频真正出首帧后再与旧背景自然交叉淡入 */
+  @State shortBgNext: string = ''
+  private shortBgGen_: number = 0
+  private shortBgPending_: number = 0
+  private shortBgBusy_: boolean = false
   /** 隐藏卡片文字（标题/简介/标签/时间/播放/弹幕），底部左侧圆形玻璃按钮切换 */
   @State shortTextHidden: boolean = false
   /** 卡片文字显隐动画进度：1=完全显示，0=完全隐藏（配合透明度+下移） */
@@ -4077,6 +4089,10 @@ struct VideoPlayerPage {
     this.clearGestureHint_();
     this.clearLightBtnTimer();
     this.stopShortPreload();
+    this.shortBgNext = '';
+    this.shortBgGen_++;
+    this.shortBgPending_ = 0;
+    this.shortBgBusy_ = false;
     animateTo({ duration: 300, curve: Curve.Ease }, () => {
       this.isLightsOff = false;
       this.loBgScale = 1;
@@ -4444,9 +4460,16 @@ struct VideoPlayerPage {
     this.shortSlideCover = '';
     this.shortSlideCoverOpacity = 1;
     this.shortSlideAspect = 0;
-    this.shortBgPrev = this.vi.cover;
-    this.shortBgCur = this.vi.cover;
-    this.shortBgFade = 1;
+    this.shortBgA = this.vi.cover;
+    this.shortBgB = '';
+    this.shortBgBack = this.vi.cover;
+    this.shortBgActive = 0;
+    this.shortBgIncoming = -1;
+    this.shortBgFade = 0;
+    this.shortBgNext = '';
+    this.shortBgGen_++;
+    this.shortBgPending_ = 0;
+    this.shortBgBusy_ = false;
     this.shortTextHidden = false;
     this.shortTextAnim = 1;
     this.shortInfoIn = 1;
@@ -4854,9 +4877,10 @@ struct VideoPlayerPage {
     });
     setTimeout((): void => {
       if (fadeGen !== this.shortCoverFadeGen) return;
+      // 保持 shortCoverFade=0，不要在这里重置成 1：
+      // 否则短切换的下一帧重渲染可能把黑层以不透明度 1 画出来，形成一帧黑闪。
       this.shortSwitching = false;
       this.shortCover = '';
-      this.shortCoverFade = 1;
       this.shortBlackSwitch_ = false;
       this.shortBlackOpacity = 0;
       this.shortBlackFadeGen_++;
@@ -5051,16 +5075,7 @@ struct VideoPlayerPage {
 
     this.flushShortProgress();
 
-    // 背景交叉淡入：正常已在松手时按目标封面开始，这里不要重置进度；
-    // 只有封面确实变了（例如详情补全了封面）才重新交叉淡入。
-    if (this.shortBgCur !== item.cover) {
-      this.shortBgPrev = this.shortBgCur.length > 0 ? this.shortBgCur : this.vi.cover;
-      this.shortBgCur = item.cover;
-      this.shortBgFade = 0;
-      animateTo({ duration: 420, curve: Curve.EaseOut }, (): void => {
-        this.shortBgFade = 1;
-      });
-    }
+    // 背景不在这里切：等新播放器首帧后再做旧→新的交叉淡入（见 startShortBgCrossfade）
 
     if (!deferVisual) {
       this.shortIndex = target;
@@ -5198,6 +5213,84 @@ struct VideoPlayerPage {
     }
   }
 
+  private shortBgVisible(): string {
+    return this.shortBgActive === 0 ? this.shortBgA : this.shortBgB;
+  }
+  private shortBgAOpacity(): number {
+    if (this.shortBgActive === 0) return 1 - this.shortBgFade;
+    if (this.shortBgIncoming === 0) return this.shortBgFade;
+    return 0;
+  }
+  private shortBgBOpacity(): number {
+    if (this.shortBgActive === 1) return 1 - this.shortBgFade;
+    if (this.shortBgIncoming === 1) return this.shortBgFade;
+    return 0;
+  }
+
+  /** 新背景图已解码：等一帧让 opacity=0 生效后再并行交叉淡入 */
+  private onShortBgImageLoaded(): void {
+    const gen: number = this.shortBgPending_;
+    if (gen <= 0 || gen !== this.shortBgGen_) return;
+    this.shortBgPending_ = 0;
+    // 等一帧：确保新层以 opacity=0 挂上、旧层仍可见，再启动动画；
+    // 否则缓存命中的图片会直接以终值出现，表现为“瞬间变成新背景”。
+    setTimeout((): void => {
+      if (gen !== this.shortBgGen_) return;
+      // 旧层 1-fade 渐隐 + 新层 fade 渐显，并行交叉；两层用 PLUS 叠加在黑底上，
+      // 总权重恒为 1，不会在中间露出黑色。
+      animateTo({
+        duration: 1000,
+        curve: Curve.FastOutSlowIn,
+        onFinish: (): void => {
+          if (gen !== this.shortBgGen_) return;
+          // 动画真正结束后再交换可见层（此时 fade 正好 1，交换不产生任何亮度变化）
+          this.shortBgActive = this.shortBgIncoming;
+          this.shortBgIncoming = -1;
+          this.shortBgFade = 0;
+          this.shortBgBusy_ = false;
+          if (this.shortBgNext === this.shortBgVisible()) this.shortBgNext = '';
+          if (this.shortBgNext.length > 0) this.startShortBgCrossfade();
+        }
+      }, (): void => {
+        this.shortBgFade = 1;
+      });
+    }, 24);
+  }
+
+  /** 新视频首帧已出：旧背景保持到现在，新封面解码完成后 1s 交叉淡入 */
+  private startShortBgCrossfade(): void {
+    if (this.shortBgNext.length === 0 || this.shortBgNext === this.shortBgVisible()) {
+      this.shortBgNext = '';
+      return;
+    }
+    // 上一轮淡入还没结束：保留最新的 shortBgNext，等它结束后再开始
+    if (this.shortBgBusy_) return;
+    const gen: number = ++this.shortBgGen_;
+    this.shortBgPending_ = 0;
+    this.shortBgBusy_ = true;
+    const next: string = this.shortBgNext;
+    // 把当前可见背景放到不透明垫底层；它在可见层下面，换源不可见
+    const solid: string = this.shortBgVisible();
+    if (solid.length > 0) this.shortBgBack = solid;
+    const incoming: number = this.shortBgActive === 0 ? 1 : 0;
+    this.shortBgIncoming = incoming;
+    this.shortBgFade = 0;
+    // 只把新封面装进“当前不可见”的那一层；可见层的图源永远不动，绝不在这层换图
+    if (incoming === 0) {
+      this.shortBgA = next;
+    } else {
+      this.shortBgB = next;
+    }
+    // 新层此时 opacity=0；等它的 onComplete 解码完成再开始淡入
+    this.shortBgPending_ = gen;
+    // 兜底：缓存命中时 onComplete 可能不回调，700ms 后仍开始
+    setTimeout((): void => {
+      if (this.shortBgPending_ === gen && gen === this.shortBgGen_) {
+        this.onShortBgImageLoaded();
+      }
+    }, 700);
+  }
+
   private settleShortDrag(target: number): void {
     this.pauseShortPreview();
     // 回弹/取消：把拖动期间冻结的主视频恢复播放
@@ -5305,16 +5398,10 @@ struct VideoPlayerPage {
     this.shortMainPausedForDrag_ = false;
     // 预览播放器这次不用，直接收起，黑色遮罩负责过渡（预加载转播站不受影响）
     this.releaseShortPreview();
-    // 背景交叉淡入提前到松手时开始：用目标封面从当前背景淡入，落地时已过渡大半，
-    // 不再在落地瞬间才切背景；不压黑，避免整屏突然变黑。
+    // 背景先不动：只记住目标封面，等新视频首帧出来后再与旧背景交叉淡入
     const nextItem: ShortVideoFeedItem | undefined = this.shortItems[target];
     if (nextItem !== undefined && nextItem.cover.length > 0) {
-      this.shortBgPrev = this.shortBgCur.length > 0 ? this.shortBgCur : this.vi.cover;
-      this.shortBgCur = nextItem.cover;
-      this.shortBgFade = 0;
-      animateTo({ duration: 420, curve: Curve.EaseOut }, (): void => {
-        this.shortBgFade = 1;
-      });
+      this.shortBgNext = nextItem.cover;
     }
     this.shortSlideCover = '';
     this.shortSlideCoverOpacity = 1;
@@ -6539,9 +6626,14 @@ struct VideoPlayerPage {
       }
     });
     // ⭐ 注册startRenderFrame回调，用于检测视频第一帧渲染完成
+    const framePlayer = this.av;
     this.av.on('startRenderFrame', () => {
+      // 旧播放器 release 后的延迟回调不能驱动新背景/揭幕
+      if (this.av !== framePlayer) return;
       logInfo(`[VideoPlayer] video startRenderFrame - 第一帧已渲染`);
       this.shortMainFrameReady_ = true;
+      // ⭐ 新视频真正出帧后，旧背景才开始 500ms 交叉淡入到新背景
+      this.startShortBgCrossfade();
       if (this.shortPreviewHold) {
         // 主播放器出帧后再多压 60ms，等 surface 真正换上新帧，再恢复主 surface + 释放预览
         setTimeout((): void => {
@@ -12688,29 +12780,45 @@ struct VideoPlayerPage {
           .backgroundColor(`rgba(0,0,0,${this.loBgDim})`)
           .opacity(this.isLightsOff && !this.lightsOffHideOnly && !this.isShortVideo() ? 1 : 0)
       }
-      // ⭐ 关灯短视频背景：双封面交叉淡入（上层新封面 opacity 0→1），切换时不再硬跳
-      if (this.isShortVideo() && (this.shortBgPrev.length > 0 || this.shortBgCur.length > 0)) {
+      // ⭐ 关灯短视频背景：两层常驻图层交替交叉淡入。可见层图源永远不动，
+      //    新封面只装进当前不可见的图层，等 onComplete 解码完再开始淡入。
+      if (this.isShortVideo() && (this.shortBgA.length > 0 || this.shortBgB.length > 0)) {
         Stack() {
-          if (this.shortBgPrev.length > 0) {
-            Image(this.shortBgPrev)
+          // 不透明垫底：当前旧背景。交叉淡入期间两层都半透明时，由它保证不透黑
+          if (this.shortBgBack.length > 0) {
+            Image(this.shortBgBack)
               .width('100%').height('100%')
               .objectFit(ImageFit.Cover)
-              .blur(this.loBgBlur)
               .scale({ x: this.loBgScale, y: this.loBgScale })
+              .zIndex(0)
           }
-          if (this.shortBgCur.length > 0) {
-            Image(this.shortBgCur)
+          if (this.shortBgA.length > 0) {
+            Image(this.shortBgA)
               .width('100%').height('100%')
               .objectFit(ImageFit.Cover)
-              .blur(this.loBgBlur)
               .scale({ x: this.loBgScale, y: this.loBgScale })
-              .opacity(this.shortBgFade)
+              .opacity(this.shortBgAOpacity())
+              .zIndex(this.shortBgIncoming === 0 ? 2 : 1)
+              .onComplete((): void => { this.onShortBgImageLoaded(); })
           }
+          if (this.shortBgB.length > 0) {
+            Image(this.shortBgB)
+              .width('100%').height('100%')
+              .objectFit(ImageFit.Cover)
+              .scale({ x: this.loBgScale, y: this.loBgScale })
+              .opacity(this.shortBgBOpacity())
+              .zIndex(this.shortBgIncoming === 1 ? 2 : 1)
+              .onComplete((): void => { this.onShortBgImageLoaded(); })
+          }
+          // 系统磨砂毛玻璃：替代逐图 blur，同时压暗保证文字可读
           Column()
             .width('100%').height('100%')
-            .backgroundColor(`rgba(0,0,0,${this.loBgDim})`)
+            .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.DARK })
+            .backgroundColor(`rgba(0,0,0,${this.loBgDim * 0.55})`)
+            .zIndex(3)
         }
         .width('100%').height('100%')
+        .backgroundColor(Color.Black)
       }
       // 背景图（模糊/壁纸/纯色）
       if (this.videoBgMode === 'wallpaper' && !(this.isLightsOff && !this.lightsOffHideOnly)) {
