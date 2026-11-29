@@ -483,6 +483,16 @@ struct VideoPlayerPage {
   private shortCardY(): number {
     return Math.max(0, (this.ch - this.shortCardH()) / 2);
   }
+  /** 横屏卡矮、下方留白足够：信息移到视频外（竖屏/方卡仍放卡内底部） */
+  private shortInfoOutside(): boolean {
+    if (this.shortVideoAspect() <= 1.05) return false;
+    const gap: number = this.shortBottomY() - (this.shortCardY() + this.shortCardH());
+    return gap >= 158;
+  }
+  /** 切条阈值：比原先的 28% 卡位距离短（约屏高 16%），快速轻甩再走速度判定 */
+  private shortSwitchThreshold(): number {
+    return Math.max(1, Math.min(this.ch * 0.16, this.shortCardH() * 0.28));
+  }
   /** 视频层（XComponent）几何：过渡期用目标画幅，落地时与当前条画幅重合 → 不闪变 */
   private shortPlateAspect(): number {
     return this.shortSlideAspect > 0 ? this.shortSlideAspect : this.shortVideoAspect();
@@ -963,6 +973,10 @@ struct VideoPlayerPage {
   @State shortTextHidden: boolean = false
   /** 卡片文字显隐动画进度：1=完全显示，0=完全隐藏（配合透明度+下移） */
   @State shortTextAnim: number = 1
+  /** 切条时标题/简介入场进度：0=隐藏，1=显示（等简介加载完再淡入上浮） */
+  @State shortInfoIn: number = 1
+  /** 切条时顶部栏入场进度：与标题/简介同步淡入 */
+  @State shortTopIn: number = 1
   // ⭐ 短视频设置：竖屏比例 + 左下角按钮隐藏范围（多选 top/bottom/text）
   @State shortVideoRatio: string = 'free' // free/height/width/stretch
   @State shortHideScopes: string[] = ['text']
@@ -971,6 +985,18 @@ struct VideoPlayerPage {
   @State shortBottomHidden: boolean = false
   @State shortSettingsSheetShow: boolean = false
   private shortGen: number = 0
+  /** 短视频切条换源中：只在这段时间忽略服务端续播点（进入短视频本身继续当前进度）。
+   *  用计数而不是布尔：连续快速滑动时上一轮 initP 的 finally 不能把新一轮的标记提前清掉。 */
+  private shortSwitchLoading_: number = 0
+  /** 黑场切条：新视频先全黑，主播放器首帧到达后从黑色淡入。
+   *  必须是 @State：邻居卡的封面/标题显隐都依赖它，普通成员变量不会触发属性刷新。 */
+  @State shortBlackSwitch_: boolean = false
+  /** 邻居卡黑场渐入进度：0=透明（只露背景模糊）→ 1=纯黑，避免一拖动就瞬间变黑 */
+  @State shortBlackOpacity: number = 0
+  /** 黑场渐入代次：回弹/切条时让上一轮尚未开始的渐入动画失效 */
+  private shortBlackFadeGen_: number = 0
+  /** 松手瞬间的纵向速度（vp/s）：快速轻甩用速度补足距离，避免每次都要拖很长 */
+  private shortDragVelocityY: number = 0
   // ⭐ 下一条整链路预加载：提前取流 + 起转播站 + 预取首段（切换时直接接管，起播几乎无等待）
   private shortPreloadBridge_: DashPlayerBridge | null = null
   private shortPreloadUrl_: string = ''
@@ -989,7 +1015,17 @@ struct VideoPlayerPage {
   private previewPendingBvid_: string = ''
   private previewPendingCid_: number = 0
   private previewPlaying_: boolean = false
+  /** 拖动期间是否已冻结主视频（不改 this.play，取消后恢复） */
+  private shortMainPausedForDrag_: boolean = false
   @State shortPreviewReady: boolean = false
+  /** 当前预览播放器对应的 bvid：防止滑动/切条错位时露出上一条/别的视频的首帧 */
+  private previewReadyBvid_: string = ''
+  // ⭐ 落地首帧交接：主播放器还没出帧时，用预览首帧压在卡位上，等首帧再释放
+  @State shortPreviewHold: boolean = false
+  /** 换源瞬间隐藏主视频 surface，避免旧 surface 复位时闪回首帧 */
+  @State shortMainSurfaceHidden: boolean = false
+  private shortMainFrameReady_: boolean = false
+  private shortHoldTimer: number = -1
   private shortFetching: boolean = false
   private shortCommentsAid: number = 0
   private shortTouchX: number = 0
@@ -3895,6 +3931,9 @@ struct VideoPlayerPage {
    * 优先级：路由进度（历史记录，更精确）> 服务端续播点。已在片尾的位置忽略，避免打开即结束。
    */
   private applyServerResumePoint(result: PlayUrlResult): void {
+    // ⭐ 只有「短视频切条换源」这一条路径要从 0 起播（预览首帧是 0 秒，必须对齐）；
+    //    进入短视频模式 / 普通播放仍按路由或服务端续播点接续，不能一律清零。
+    if (this.shortSwitchLoading_ > 0) return;
     if (this.initialProgress_ > 0) return;   // 路由已带进度，尊重它
     const ms: number = result.lastPlayTimeMs ?? 0;
     if (ms <= 0) return;
@@ -4394,6 +4433,9 @@ struct VideoPlayerPage {
     }
     this.shortDragY = 0;
     this.shortSettling = false;
+    this.shortBlackSwitch_ = false;
+    this.shortBlackOpacity = 0;
+    this.shortBlackFadeGen_++;
     this.shortSwitching = false;
     this.shortCover = '';
     this.shortCoverFadeGen++;
@@ -4407,9 +4449,19 @@ struct VideoPlayerPage {
     this.shortBgFade = 1;
     this.shortTextHidden = false;
     this.shortTextAnim = 1;
+    this.shortInfoIn = 1;
+    this.shortTopIn = 1;
     this.shortUiHidden = false;
     this.shortTopHidden = false;
     this.shortBottomHidden = false;
+    this.shortMainPausedForDrag_ = false;
+    this.shortPreviewHold = false;
+    this.shortMainSurfaceHidden = false;
+    this.shortMainFrameReady_ = false;
+    if (this.shortHoldTimer >= 0) {
+      clearTimeout(this.shortHoldTimer);
+      this.shortHoldTimer = -1;
+    }
     // 进入短视频卡片：完整显示（FIT），空出区域由模糊封面背景填充，不裁画面
     try {
       if (this.av) this.av.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT;
@@ -4490,6 +4542,14 @@ struct VideoPlayerPage {
   }
   private shortNeighborY(dir: number): number {
     return Math.max(0, (this.ch - this.shortNeighborH(dir)) / 2);
+  }
+  /** 预览播放器必须正好是“下一条”，否则宁可不露（防止错位时露出别的视频帧） */
+  private shortPreviewMatchesNext(): boolean {
+    const it: ShortVideoFeedItem | undefined = this.shortNeighborItem(1);
+    return this.shortPreviewReady
+      && it !== undefined
+      && it.bvid.length > 0
+      && this.previewReadyBvid_ === it.bvid;
   }
 
   /** 粗略文本宽（vp）：数字 6 / 小数点 3 / 中文 11；用于胶囊自适应宽度 */
@@ -4750,11 +4810,17 @@ struct VideoPlayerPage {
   }
 
   private releaseShortPreview(): void {
+    if (this.shortHoldTimer >= 0) {
+      clearTimeout(this.shortHoldTimer);
+      this.shortHoldTimer = -1;
+    }
+    this.shortPreviewHold = false;
     this.previewGen_++;
     this.previewPlaying_ = false;
     const p = this.avPreview;
     this.avPreview = null;
     this.shortPreviewReady = false;
+    this.previewReadyBvid_ = '';
     this.previewPendingUrl_ = '';
     this.previewPendingBvid_ = '';
     this.previewPendingCid_ = 0;
@@ -4767,16 +4833,34 @@ struct VideoPlayerPage {
     }
   }
 
-  /** 上滑开始：让第二路预览真正播放（静音），拖动时不是一张静止封面 */
-  private startShortPreviewPlayback(): void {
-    if (this.previewPlaying_ || !this.shortPreviewReady) return;
-    const p = this.avPreview;
-    if (!p) return;
-    this.previewPlaying_ = true;
-    p.play().catch((e: Error): void => {
-      logWarn(`[ShortVideo] 预览播放失败: ${e.message}`);
-      this.previewPlaying_ = false;
+  /** 主播放器首帧已出 / 超时：结束预览压帧 */
+  private finishShortPreviewHold(): void {
+    const purl: string = this.previewPendingUrl_;
+    const pbvid: string = this.previewPendingBvid_;
+    const pcid: number = this.previewPendingCid_;
+    this.releaseShortPreview();
+    // hold 期间被推迟的“下一条预览”现在补准备
+    if (purl.length > 0 && pbvid.length > 0) {
+      this.prepareShortPreview(pbvid, pcid, purl);
+    }
+  }
+
+  /** 黑场/封面淡出：prepared 或首帧到达时调用，避免遮罩挂在 prepared 之后不消失 */
+  private fadeShortCover(): void {
+    if (!this.shortSwitching) return;
+    const fadeGen: number = this.shortCoverFadeGen;
+    animateTo({ duration: 300, curve: Curve.EaseOut }, (): void => {
+      this.shortCoverFade = 0;
     });
+    setTimeout((): void => {
+      if (fadeGen !== this.shortCoverFadeGen) return;
+      this.shortSwitching = false;
+      this.shortCover = '';
+      this.shortCoverFade = 1;
+      this.shortBlackSwitch_ = false;
+      this.shortBlackOpacity = 0;
+      this.shortBlackFadeGen_++;
+    }, 320);
   }
 
   /** 回弹/取消：暂停并回到 0，下次拖动仍从首帧开始 */
@@ -4792,12 +4876,43 @@ struct VideoPlayerPage {
     }
   }
 
+  /** 拖动时冻结当前主视频（不改 this.play，取消后恢复），避免旧画面在下面继续动 */
+  private pauseShortMainForDrag(): void {
+    if (this.shortMainPausedForDrag_ || !this.play || !this.av) return;
+    try {
+      this.av.pause();
+      this.avAudio?.pause();
+      this.shortMainPausedForDrag_ = true;
+    } catch (e) {
+      logWarn(`[ShortVideo] 拖动暂停主视频失败: ${errMsg(e)}`);
+    }
+  }
+
+  private resumeShortMainAfterDrag(): void {
+    if (!this.shortMainPausedForDrag_) return;
+    this.shortMainPausedForDrag_ = false;
+    if (!this.play || !this.av) return;
+    try {
+      this.av.play();
+      this.avAudio?.play();
+    } catch (e) {
+      logWarn(`[ShortVideo] 恢复主视频失败: ${errMsg(e)}`);
+    }
+  }
+
   /**
    * 下一条首帧预览：第二个 SURFACE + 第二个 AVPlayer，prepare 后停在首帧。
    * 滑入时邻居卡不再显示海报，而是真实画面；落地后主播放器从 0 起播，画面连续。
    */
   private async prepareShortPreview(bvid: string, cid: number, url: string): Promise<void> {
     if (!bvid || url.length === 0) return;
+    // 当前正用这路预览压住卡位，不能释放；等 hold 结束再准备下一条
+    if (this.shortPreviewHold) {
+      this.previewPendingUrl_ = url;
+      this.previewPendingBvid_ = bvid;
+      this.previewPendingCid_ = cid;
+      return;
+    }
     this.releaseShortPreview();
     const gen: number = this.previewGen_;
     for (let i = 0; i < 60 && this.previewSurfaceId_.length === 0; i++) {
@@ -4838,13 +4953,19 @@ struct VideoPlayerPage {
             player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT;
             player.setVolume(0);
           } catch (e) { }
-          this.shortPreviewReady = true;
-          logInfo(`[ShortVideo] 预览首帧就绪: ${bvid} cid=${cid}`);
-          // 播放一小段再暂停，确保首帧真的画到 SURFACE 上
+          // 先播一小段把首帧真正画到 SURFACE，再暂停并 seek(0)；
+          // 稳定在首帧后才标记 ready，避免“预热播放”的几帧被用户看到。
           player.play().then((): void => {
             setTimeout((): void => {
               if (gen !== this.previewGen_ || this.previewPlaying_) return;
-              try { player.pause(); } catch (e) { }
+              try {
+                player.pause();
+                player.seek(0);
+              } catch (e) { }
+              if (gen !== this.previewGen_) return;
+              this.previewReadyBvid_ = bvid;
+              this.shortPreviewReady = true;
+              logInfo(`[ShortVideo] 预览首帧就绪: ${bvid} cid=${cid}`);
             }, 180);
           }).catch((e: Error): void => {
             logWarn(`[ShortVideo] 预览起播失败: ${e.message}`);
@@ -4928,38 +5049,30 @@ struct VideoPlayerPage {
     const gen: number = ++this.shortGen;
     if (deferVisual) this.ld = true;
 
-    // 目标条正好是正在预加载的那条：等它就绪（最多 1.5s），就绪后 initP 直接接管
-    if (this.shortPreloadBvid_ === item.bvid && this.shortPreloadPromise_ !== null) {
-      logInfo(`[ShortVideo] 等待下一条预加载就绪: ${item.bvid}`);
-      const preP: Promise<boolean> = this.shortPreloadPromise_.then((): boolean => true).catch((): boolean => false);
-      const timeoutP: Promise<boolean> = new Promise<boolean>((resolve: (v: boolean) => void): void => {
-        setTimeout((): void => resolve(false), 1500);
-      });
-      await Promise.race([preP, timeoutP]);
-      if (gen !== this.shortGen) return;
-    }
-
     this.flushShortProgress();
 
-    // 背景先交叉淡入：旧封面垫底、新封面淡入，和卡片滑动同时进行
-    this.shortBgPrev = this.shortBgCur.length > 0 ? this.shortBgCur : this.vi.cover;
-    this.shortBgCur = item.cover;
-    this.shortBgFade = 0;
-    animateTo({ duration: 420, curve: Curve.EaseOut }, (): void => {
-      this.shortBgFade = 1;
-    });
+    // 背景交叉淡入：正常已在松手时按目标封面开始，这里不要重置进度；
+    // 只有封面确实变了（例如详情补全了封面）才重新交叉淡入。
+    if (this.shortBgCur !== item.cover) {
+      this.shortBgPrev = this.shortBgCur.length > 0 ? this.shortBgCur : this.vi.cover;
+      this.shortBgCur = item.cover;
+      this.shortBgFade = 0;
+      animateTo({ duration: 420, curve: Curve.EaseOut }, (): void => {
+        this.shortBgFade = 1;
+      });
+    }
 
     if (!deferVisual) {
       this.shortIndex = target;
       this.shortDragY = 0;
       this.shortSwitching = true;
-      this.shortCover = item.cover;
+      this.shortCover = this.shortBlackSwitch_ ? '' : item.cover;
       this.shortCoverFadeGen++;
       this.shortCoverFade = 1;
     } else {
-      // 过渡中：画面上仍保留旧条（出卡用短封面快照，入卡是邻居），
-      // 但播放器立刻开始准备；落地时 initP 已经完成，直接出首帧。
-      this.shortSwitching = false;
+      // 过渡中：画面上仍保留旧条（出卡是旧视频，入卡是邻居），但 VI/标题立刻切到新条，
+      // 这样落地时黑场遮罩下面是正确的新视频信息；播放器随后再准备。
+      this.shortSwitching = this.shortBlackSwitch_;
       this.shortCover = '';
     }
     this.vd = null;
@@ -4990,6 +5103,18 @@ struct VideoPlayerPage {
     this.loadingRepliesMap.clear();
     this.repliesVersion = 0;
 
+    // 目标条正好是正在预加载的那条：等它就绪（最多 1.5s），就绪后 initP 直接接管。
+    // 放在 VI/标题更新之后：黑场期间界面信息已是新条，不会先闪一下旧标题。
+    if (this.shortPreloadBvid_ === item.bvid && this.shortPreloadPromise_ !== null) {
+      logInfo(`[ShortVideo] 等待下一条预加载就绪: ${item.bvid}`);
+      const preP: Promise<boolean> = this.shortPreloadPromise_.then((): boolean => true).catch((): boolean => false);
+      const timeoutP: Promise<boolean> = new Promise<boolean>((resolve: (v: boolean) => void): void => {
+        setTimeout((): void => resolve(false), 1500);
+      });
+      await Promise.race([preP, timeoutP]);
+      if (gen !== this.shortGen) return;
+    }
+
     this.release();
     LiveViewHelper.end();
 
@@ -5008,6 +5133,8 @@ struct VideoPlayerPage {
       this.err = '获取视频详情失败';
       this.ld = false;
       logWarn(`[ShortVideo] 详情为空: ${item.bvid}`);
+      // 详情失败也把标题/顶部栏放出来（简介为空），否则黑场上什么都不显示
+      this.revealShortMeta(gen);
       return;
     }
 
@@ -5026,7 +5153,18 @@ struct VideoPlayerPage {
     // ⭐ 先起播：把互动状态/关注/相关推荐都挪到 initP 之后（原先串行等两个网络请求，
     //    白白给"换条后先看到封面"增加 ~280ms）。
     this.updateShortItem(target, d);
-    await this.initP();
+    // 简介已到手：标题/简介 + 顶部栏一起淡入（顶部栏的播放/弹幕等统计也已更新）
+    this.revealShortMeta(gen);
+    // 短视频切条：下一条一律从 0 自动播放（不继承上一条的暂停/结束状态）
+    this.play = true;
+    this.shortMainFrameReady_ = false;
+    // 切条换源期间忽略服务端续播点，保证新视频从 0 起播、与预览首帧对齐
+    this.shortSwitchLoading_++;
+    try {
+      await this.initP();
+    } finally {
+      if (this.shortSwitchLoading_ > 0) this.shortSwitchLoading_--;
+    }
     if (gen !== this.shortGen) return;
     logInfo(`[ShortVideo] 换源完成: index=${target}, bvid=${item.bvid}, cid=${this.vi.cid}`);
 
@@ -5062,13 +5200,69 @@ struct VideoPlayerPage {
 
   private settleShortDrag(target: number): void {
     this.pauseShortPreview();
+    // 回弹/取消：把拖动期间冻结的主视频恢复播放
+    this.resumeShortMainAfterDrag();
+    this.shortMainSurfaceHidden = false;
+    this.shortSlideCover = '';
+    this.shortSlideCoverOpacity = 1;
     this.shortSettling = true;
     animateTo({ duration: 240, curve: Curve.EaseOut }, (): void => {
       this.shortDragY = target;
     });
+    // 回弹时黑场随之淡出，避免邻居卡在回弹途中突然露出封面/文案
+    this.shortBlackFadeGen_++;
+    animateTo({ duration: 200, curve: Curve.EaseOut }, (): void => {
+      this.shortBlackOpacity = 0;
+    });
     setTimeout((): void => {
       this.shortSettling = false;
+      // 保持黑场直到回弹动画结束，避免邻居卡在回弹途中露出封面
+      this.shortBlackSwitch_ = false;
     }, 255);
+  }
+
+  /** 拖动开始：邻居卡从透明渐入纯黑（不露下一条封面/首帧/标题） */
+  private beginShortBlackFade(): void {
+    if (this.shortSettling || this.shortBlackSwitch_) return;
+    this.shortBlackSwitch_ = true;
+    this.shortBlackOpacity = 0;
+    const gen: number = ++this.shortBlackFadeGen_;
+    // 等一帧让黑层先以 0 透明度挂上，再开始动画；否则新节点会直接以终值创建，看不到渐入
+    setTimeout((): void => {
+      if (gen !== this.shortBlackFadeGen_ || !this.shortBlackSwitch_) return;
+      animateTo({ duration: 180, curve: Curve.EaseOut }, (): void => {
+        this.shortBlackOpacity = 1;
+      });
+    }, 16);
+  }
+
+  /** 松手切条：顶部栏和旧卡一起淡出（旧内容还在，落地前不会先换成新视频的 UP/统计） */
+  private hideShortTopForSwitch(): void {
+    animateTo({ duration: 200, curve: Curve.EaseOut }, (): void => {
+      this.shortTopIn = 0;
+    });
+  }
+
+  /** 横屏卡外信息不随卡片滑出屏幕：松手时先淡出信息，顶部栏留到落地再淡 */
+  private hideShortInfoOnlyForSwitch(): void {
+    animateTo({ duration: 180, curve: Curve.EaseOut }, (): void => {
+      this.shortInfoIn = 0;
+    });
+  }
+
+  /** 落地：旧卡已滑出屏幕，直接隐藏旧信息/顶部栏（顶部栏在松手时已淡出），不要和随后的新信息淡入抢动画 */
+  private hideShortMetaForSwitch(): void {
+    this.shortInfoIn = 0;
+    this.shortTopIn = 0;
+  }
+
+  /** 新条详情（含简介）已就绪：标题/简介 + 顶部栏淡入上浮；旧切条的回调直接丢弃 */
+  private revealShortMeta(gen: number): void {
+    if (gen !== this.shortGen || !this.isShortVideo()) return;
+    animateTo({ duration: 320, curve: Curve.EaseOut }, (): void => {
+      this.shortInfoIn = 1;
+      this.shortTopIn = 1;
+    });
   }
 
   /** 手势松手：越过阈值就滑出并换源，否则回弹 */
@@ -5078,7 +5272,10 @@ struct VideoPlayerPage {
     // 动画结束时下一条刚好落到卡位（此前用卡片高度，横向视频会只滑一半再跳）。
     const slot: number = this.shortCardY() + this.shortCardH();
     const y: number = this.shortDragY;
-    if (Math.abs(y) < slot * 0.18) {
+    const dist: number = Math.abs(y);
+    // 快速轻甩：位移很短但速度够快也切条；慢拖仍需达到距离阈值
+    const fastFlick: boolean = Math.abs(this.shortDragVelocityY) >= 650 && dist >= this.ch * 0.03;
+    if (dist < this.shortSwitchThreshold() && !fastFlick) {
       this.settleShortDrag(0);
       return;
     }
@@ -5095,49 +5292,57 @@ struct VideoPlayerPage {
       this.settleShortDrag(0);
       return;
     }
-    const targetItem: ShortVideoFeedItem | undefined = this.shortItems[target];
-    // 手指抬起：预览回到首帧，落地时与主播放器的 0 秒对齐，避免回跳
-    this.pauseShortPreview();
+    // ⭐ 切条视觉：新视频先全黑，主播放器真正出首帧后再从黑色淡入正常播放。
+    //    不再等预览首帧、不用封面兜底：预览慢时不会卡住/回弹，也不会闪旧帧或海报。
+    this.shortBlackSwitch_ = true;
+    this.shortBlackFadeGen_++;
+    this.shortBlackOpacity = 1;
+    // 横屏的标题/简介在卡外，不会随卡滑出屏幕：松手时先淡出；竖屏卡内信息跟卡滑到落地
+    if (this.shortInfoOutside()) this.hideShortInfoOnlyForSwitch();
+    // 顶部栏跟着旧卡一起淡出；落地时已经隐藏，不会在换 index 的瞬间先闪出新 UP/统计
+    this.hideShortTopForSwitch();
+    // 旧主视频保持冻结，落地后由 loadShortItem release；不需要恢复播放
+    this.shortMainPausedForDrag_ = false;
+    // 预览播放器这次不用，直接收起，黑色遮罩负责过渡（预加载转播站不受影响）
+    this.releaseShortPreview();
+    // 背景交叉淡入提前到松手时开始：用目标封面从当前背景淡入，落地时已过渡大半，
+    // 不再在落地瞬间才切背景；不压黑，避免整屏突然变黑。
+    const nextItem: ShortVideoFeedItem | undefined = this.shortItems[target];
+    if (nextItem !== undefined && nextItem.cover.length > 0) {
+      this.shortBgPrev = this.shortBgCur.length > 0 ? this.shortBgCur : this.vi.cover;
+      this.shortBgCur = nextItem.cover;
+      this.shortBgFade = 0;
+      animateTo({ duration: 420, curve: Curve.EaseOut }, (): void => {
+        this.shortBgFade = 1;
+      });
+    }
+    this.shortSlideCover = '';
+    this.shortSlideCoverOpacity = 1;
+    this.shortSlideAspect = 0;
+    this.shortSettling = true;
     this.shortSlideGen++;
     const slideGen: number = this.shortSlideGen;
-    // 过渡开始：先让旧视频继续露出 80ms（出卡尚未走远，不能立刻换成封面），
-    // 80ms 后再盖封面 + 换源；此时卡片已滑出大半，看不到"闪封面"。
-    this.shortSlideCover = this.vi.cover;
-    this.shortSlideCoverOpacity = 0;
-    this.shortSettling = true;
-    const targetAspect: number = targetItem !== undefined && targetItem.aspect !== undefined && targetItem.aspect > 0
-      ? targetItem.aspect : this.shortVideoAspect();
     animateTo({ duration: 250, curve: Curve.EaseOut }, (): void => {
       this.shortDragY = -dir * slot;
     });
     setTimeout((): void => {
       if (slideGen !== this.shortSlideGen) return;
-      // 视频层按目标画幅提前改几何（藏在封面下），落地时不再二次缩放
-      this.shortSlideAspect = targetAspect;
-      this.shortSlideCoverOpacity = 1;
-      this.loadShortItem(target, true);
-    }, 80);
-    setTimeout((): void => {
-      if (slideGen !== this.shortSlideGen) return;
+      // 落地：等滑出动画彻底走完（320ms > 250ms）再换 index，旧卡不会提前消失。
+      // 旧标题/顶部栏这时才淡出；新条信息保持隐藏，等详情回来后一起淡入。
+      this.hideShortMetaForSwitch();
       this.shortDragY = 0;
       this.shortSettling = false;
       this.shortIndex = target;
-      this.shortSlideCover = '';
-      this.shortSlideAspect = 0;
-      this.shortSlideCoverOpacity = 1;
-      // 主播放器已到卡位，释放首帧预览的第二路播放器
+      this.shortSwitching = true;
+      this.shortCover = '';
+      this.shortCoverFadeGen++;
+      this.shortCoverFade = 1;
+      this.play = true;
+      this.shortMainSurfaceHidden = true;
+      this.shortMainFrameReady_ = false;
       this.releaseShortPreview();
-      // 播放器还没准备好 → 用目标条封面兜住（prepared 后淡出）
-      if (this.ld) {
-        const it: ShortVideoFeedItem | undefined = this.shortItems[target];
-        if (it) {
-          this.shortSwitching = true;
-          this.shortCover = it.cover;
-          this.shortCoverFadeGen++;
-          this.shortCoverFade = 1;
-        }
-      }
-    }, 265);
+      this.loadShortItem(target, true);
+    }, 320);
   }
 
   /** 评论区：开灯 + 切到评论面板 + 首次加载评论 */
@@ -6165,20 +6370,10 @@ struct VideoPlayerPage {
           }
           break;
         case 'prepared':
-          // ⭐ 短视频换源：新视频已就绪 → 封面淡出，露出首帧（避免硬切造成的"封面闪一下"）
+          // ⭐ 短视频换源：普通封面在 prepared 后淡出；黑场切条必须等 startRenderFrame
+          //   （prepared 只代表解码器就绪，SURFACE 上还没有新帧，提前淡黑会露出空白/旧帧）
           this.ld = false;
-          if (this.shortSwitching) {
-            const fadeGen: number = this.shortCoverFadeGen;
-            animateTo({ duration: 160, curve: Curve.EaseOut }, (): void => {
-              this.shortCoverFade = 0;
-            });
-            setTimeout((): void => {
-              if (fadeGen !== this.shortCoverFadeGen) return;
-              this.shortSwitching = false;
-              this.shortCover = '';
-              this.shortCoverFade = 1;
-            }, 180);
-          }
+          if (!this.shortBlackSwitch_) this.fadeShortCover();
           this.dur = (this.av?.duration || 0) / 1000;
           // ⭐ 进度调节缩略图：起播后延迟预取列表（失败/无缩略图的视频静默降级）
           this.prefetchVideoShot_();
@@ -6346,6 +6541,22 @@ struct VideoPlayerPage {
     // ⭐ 注册startRenderFrame回调，用于检测视频第一帧渲染完成
     this.av.on('startRenderFrame', () => {
       logInfo(`[VideoPlayer] video startRenderFrame - 第一帧已渲染`);
+      this.shortMainFrameReady_ = true;
+      if (this.shortPreviewHold) {
+        // 主播放器出帧后再多压 60ms，等 surface 真正换上新帧，再恢复主 surface + 释放预览
+        setTimeout((): void => {
+          if (this.shortPreviewHold && this.shortMainFrameReady_) {
+            this.shortMainSurfaceHidden = false;
+            this.finishShortPreviewHold();
+          }
+        }, 60);
+      } else {
+        // 兜底封面可能在 prepared 之后才挂上，这里补一次淡出
+        this.fadeShortCover();
+        setTimeout((): void => {
+          if (this.shortMainFrameReady_) this.shortMainSurfaceHidden = false;
+        }, 30);
+      }
       if (this.startRenderFrameResolve_) {
         this.startRenderFrameResolve_();
         this.startRenderFrameResolve_ = null;
@@ -9783,8 +9994,19 @@ struct VideoPlayerPage {
   shortNeighbor(dir: number) {
     if (this.shortNeighborItem(dir) !== undefined) {
       Stack({ alignContent: Alignment.BottomStart }) {
-        // 下一条的首帧预览已就绪且正在上滑 → 不画海报，露出下层第二路 SURFACE 的真实画面
-        if (!(dir === 1 && this.shortPreviewReady && this.shortDragY < 0)) {
+        // 黑场渐入：拖动一开始卡片先透明（只透出背景模糊），180ms 内渐到纯黑；
+        // 全程不画下一条封面/首帧/标题，避免任何“错误画面”闪一下。
+        if (this.shortBlackSwitch_) {
+          Column()
+            .width('100%').height('100%')
+            .backgroundColor(Color.Black)
+            .opacity(this.shortBlackOpacity)
+            .hitTestBehavior(HitTestMode.None)
+        }
+        // 黑场切条时新卡整卡纯黑（只保留标题文字），等落地后主播放器首帧再淡入；
+        // 普通拖动仍按原逻辑：预览就绪且越过阈值露真实画面，否则露海报。
+        if (!this.shortBlackSwitch_
+          && !(dir === 1 && this.shortPreviewMatchesNext() && this.shortDragY < -this.shortSwitchThreshold())) {
           if (this.shortNeighborCover(dir).length > 0) {
             Image(this.shortNeighborCover(dir))
               .width('100%').height('100%')
@@ -9818,7 +10040,8 @@ struct VideoPlayerPage {
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 20 })
         .alignItems(HorizontalAlign.Start)
-        .opacity(this.shortTextAnim)
+        // 黑场切条期间邻居卡只露纯黑，标题/简介等落地且详情就绪后由当前卡统一淡入
+        .opacity(this.shortTextAnim * (this.shortBlackSwitch_ ? 0 : 1))
         .translate({ y: (1 - this.shortTextAnim) * 10 })
       }
       .width(this.shortCardW()).height(this.shortNeighborH(dir))
@@ -9826,7 +10049,8 @@ struct VideoPlayerPage {
       .translate({ y: dir * (this.shortCardY() + this.shortCardH()) + this.shortDragY })
       .borderRadius(24)
       .clip(true)
-      .backgroundColor(dir === 1 && this.shortPreviewReady && this.shortDragY < 0 ? Color.Transparent : '#000000')
+      .backgroundColor(this.shortBlackSwitch_ ? Color.Transparent
+        : (dir === 1 && this.shortPreviewMatchesNext() && this.shortDragY < -this.shortSwitchThreshold() ? Color.Transparent : '#000000'))
       // 静止时只显示当前卡；上下滑时才把上/下一条露出来（避免卡底与底栏之间露出下一条的边）
       .opacity(this.shortDragY === 0 ? 0 : 1)
       .hitTestBehavior(HitTestMode.None)
@@ -9837,6 +10061,15 @@ struct VideoPlayerPage {
   @Builder
   shortCardLayer() {
     Stack() {
+      // ⭐ 黑场切条：新视频先纯黑盖住 video surface，等主播放器 startRenderFrame 后再淡出。
+      //    透明层不能做过渡（SURFACE 是原生层），必须用不透明黑色遮罩承接换源瞬间。
+      if (this.shortSwitching) {
+        Column()
+          .width('100%').height('100%')
+          .backgroundColor(Color.Black)
+          .opacity(this.shortCoverFade)
+          .hitTestBehavior(HitTestMode.None)
+      }
       // 仅「真正换源」期间用封面承接（XComponent 是原生 SURFACE，换源时会短暂无帧）。
       // ⚠️ 拖动切换期间**不再**用封面：视频本体留在卡位继续播放，只有卡片 UI 跟着手指走。
       if (this.shortSwitching && this.shortCover.length > 0) {
@@ -9854,14 +10087,15 @@ struct VideoPlayerPage {
           .opacity(this.shortSlideCoverOpacity)
           .hitTestBehavior(HitTestMode.None)
       }
-      if (!this.shortSettling) {
+      // 竖屏/方卡：信息叠在卡内底部；横屏且卡下留白足够时改到卡外（见 buildShortVideoChrome）
+      if (!this.shortInfoOutside()) {
         Stack({ alignContent: Alignment.BottomStart }) {
           this.shortCardInfo()
         }
         .width('100%').height('100%')
         .hitTestBehavior(HitTestMode.None)
-        .opacity(this.shortTextAnim)
-        .translate({ y: (1 - this.shortTextAnim) * 14 })
+        .opacity(this.shortTextAnim * this.shortInfoIn)
+        .translate({ y: (1 - this.shortTextAnim) * 14 + (1 - this.shortInfoIn) * 12 })
       }
 
       if (!this.play && !this.shortSettling) {
@@ -9892,14 +10126,21 @@ struct VideoPlayerPage {
     })
     .gesture(
       PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+        .onActionStart((): void => {
+          this.shortDragVelocityY = 0;
+          this.beginShortBlackFade();
+        })
         .onActionUpdate((event: GestureEvent): void => {
           if (this.shortSettling) return;
           this.shortDragY = event.offsetY;
-          if (event.offsetY < -8) this.startShortPreviewPlayback();
-          else if (event.offsetY >= 0) this.pauseShortPreview();
+          if (event.offsetY !== 0) this.beginShortBlackFade();
+          if (event.offsetY < 0) this.pauseShortMainForDrag();
+          // 滑动中只显示首帧，不提前播放；落地后主播放器从 0 起播
+          if (event.offsetY >= 0) this.pauseShortPreview();
         })
-        .onActionEnd((): void => {
-          logInfo(`[ShortVideo] 拖动结束 dragY=${this.shortDragY.toFixed(1)}`);
+        .onActionEnd((event: GestureEvent): void => {
+          this.shortDragVelocityY = event.velocityY;
+          logInfo(`[ShortVideo] 拖动结束 dragY=${this.shortDragY.toFixed(1)} vy=${event.velocityY.toFixed(0)}`);
           this.finishShortDrag();
         })
         .onActionCancel((): void => {
@@ -10054,14 +10295,21 @@ struct VideoPlayerPage {
         .backgroundColor('#01000000')
         .gesture(
           PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+            .onActionStart((): void => {
+              this.shortDragVelocityY = 0;
+              this.beginShortBlackFade();
+            })
             .onActionUpdate((event: GestureEvent): void => {
               if (this.shortSettling) return;
               this.shortDragY = event.offsetY;
-              if (event.offsetY < -8) this.startShortPreviewPlayback();
-              else if (event.offsetY >= 0) this.pauseShortPreview();
+              if (event.offsetY !== 0) this.beginShortBlackFade();
+              if (event.offsetY < 0) this.pauseShortMainForDrag();
+              // 滑动中只显示首帧，不提前播放；落地后主播放器从 0 起播
+              if (event.offsetY >= 0) this.pauseShortPreview();
             })
-            .onActionEnd((): void => {
-              logInfo(`[ShortVideo] 空白区拖动结束 dragY=${this.shortDragY.toFixed(1)}`);
+            .onActionEnd((event: GestureEvent): void => {
+              this.shortDragVelocityY = event.velocityY;
+              logInfo(`[ShortVideo] 空白区拖动结束 dragY=${this.shortDragY.toFixed(1)} vy=${event.velocityY.toFixed(0)}`);
               this.finishShortDrag();
             })
             .onActionCancel((): void => {
@@ -10078,6 +10326,21 @@ struct VideoPlayerPage {
         .width(this.shortCardW()).height(this.shortCardH())
         .position({ x: this.shortCardX(), y: this.shortCardY() })
         .translate({ y: this.shortDragY })
+
+        // 横屏：标题/简介放到卡片下方空白区，跟随当前卡一起拖动，不遮视频画面
+        if (this.shortInfoOutside()) {
+          Column() {
+            this.shortCardInfo()
+          }
+          .width(this.shortCardW())
+          .position({
+            x: this.shortCardX(),
+            y: this.shortCardY() + this.shortCardH() + 12 + this.shortDragY
+          })
+          .opacity(this.shortTextAnim * this.shortInfoIn)
+          .translate({ y: (1 - this.shortTextAnim) * 14 + (1 - this.shortInfoIn) * 12 })
+          .hitTestBehavior(HitTestMode.None)
+        }
 
         this.shortNeighbor(-1)
         this.shortNeighbor(1)
@@ -10097,8 +10360,8 @@ struct VideoPlayerPage {
       }
       .width(this.shortUpW() + 16).height(56)
       .position({ x: 4, y: this.shortTopY() })
-      .opacity(this.shortTopHidden ? 0 : 1)
-      .translate({ y: this.shortTopHidden ? -14 : 0 })
+      .opacity((this.shortTopHidden ? 0 : 1) * this.shortTopIn)
+      .translate({ y: (this.shortTopHidden ? -14 : 0) - (1 - this.shortTopIn) * 10 })
       .hitTestBehavior(this.shortTopHidden ? HitTestMode.None : HitTestMode.Default)
 
       // 关注：独立圆形玻璃按钮，直径 = 左侧胶囊高度 40
@@ -10112,8 +10375,8 @@ struct VideoPlayerPage {
       }
       .width(56).height(56)
       .position({ x: this.shortFollowX(), y: this.shortTopY() })
-      .opacity(this.shortTopHidden ? 0 : 1)
-      .translate({ y: this.shortTopHidden ? -14 : 0 })
+      .opacity((this.shortTopHidden ? 0 : 1) * this.shortTopIn)
+      .translate({ y: (this.shortTopHidden ? -14 : 0) - (1 - this.shortTopIn) * 10 })
       .hitTestBehavior(this.shortTopHidden ? HitTestMode.None : HitTestMode.Default)
 
       Stack() {
@@ -10126,8 +10389,8 @@ struct VideoPlayerPage {
       }
       .width(this.shortStatsW() + 16).height(56)
       .position({ x: this.cw - 4 - (this.shortStatsW() + 16), y: this.shortTopY() })
-      .opacity(this.shortTopHidden ? 0 : 1)
-      .translate({ y: this.shortTopHidden ? -14 : 0 })
+      .opacity((this.shortTopHidden ? 0 : 1) * this.shortTopIn)
+      .translate({ y: (this.shortTopHidden ? -14 : 0) - (1 - this.shortTopIn) * 10 })
       .hitTestBehavior(this.shortTopHidden ? HitTestMode.None : HitTestMode.Default)
 
       Stack() {
@@ -10213,7 +10476,7 @@ struct VideoPlayerPage {
       XComponent({ id: 'video_preview_xc', type: XComponentType.SURFACE, controller: this.xcPreview })
         .onLoad(this.onXCPreview)
         .width(this.shortCardW())
-        .height(this.shortNeighborH(1))
+        .height(this.shortPreviewHold ? this.shortCardH() : this.shortNeighborH(1))
         // ⭐ 预览 SURFACE 永不响应触摸：这层常驻挂载（opacity 0 保 surface 可 onLoad），
         //    且宽=全屏宽、高≈屏高、z 序在主播放层之上 —— 若不显式 None，它会以"最顶层的
         //    原生响应节点"身份截走视频区所有点击（onVT 不触发 → 点击无反应）。
@@ -10223,12 +10486,21 @@ struct VideoPlayerPage {
         .clip(true)
         .backgroundColor(Color.Black)
     }
-    .width(this.shortCardW()).height(this.shortNeighborH(1))
+    .width(this.shortCardW())
+    .height(this.shortPreviewHold ? this.shortCardH() : this.shortNeighborH(1))
     // 静止时放在屏内（opacity 0）：SURFACE 只有在可见区域才会 onLoad；
-    // 上滑时再移到邻居卡的位置并跟手平移。
-    .position({ x: this.shortCardX(), y: this.shortDragY < 0 ? this.shortNeighborY(1) : 0 })
-    .translate({ y: this.shortDragY < 0 ? ((this.shortCardY() + this.shortCardH()) + this.shortDragY) : 0 })
-    .opacity(this.isShortVideo() && this.shortPreviewReady && this.shortDragY < 0 ? 1 : 0)
+    // 上滑时移到邻居卡位置跟手平移；落地后压在当前卡位，等主播放器出首帧再释放。
+    .position({
+      x: this.shortCardX(),
+      y: this.shortPreviewHold ? this.shortCardY() : (this.shortDragY < 0 ? this.shortNeighborY(1) : 0)
+    })
+    .translate({
+      y: this.shortPreviewHold ? 0
+        : (this.shortDragY < 0 ? ((this.shortCardY() + this.shortCardH()) + this.shortDragY) : 0)
+    })
+    .opacity(this.isShortVideo() && !this.shortBlackSwitch_
+      && (this.shortPreviewHold
+        || (this.shortPreviewMatchesNext() && this.shortDragY < -this.shortSwitchThreshold())) ? 1 : 0)
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -10259,6 +10531,8 @@ struct VideoPlayerPage {
         .shadow(this.isShortVideo()
           ? { radius: 24, color: 'rgba(0,0,0,0.55)', offsetY: 14 }
           : { radius: 0, color: Color.Transparent, offsetY: 0 })
+        // 换源瞬间隐藏主 surface，避免旧 surface 复位时闪回首帧（预览/封面在它上面承接）
+        .opacity(this.shortMainSurfaceHidden ? 0 : 1)
 
       // ⭐ 封面占位（视频未就绪时显示，与视频区域同尺寸，16:9 不裁切）
       if (!this.contentVisible && this.vi.cover) {
