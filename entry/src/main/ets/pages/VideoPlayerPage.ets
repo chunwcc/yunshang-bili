@@ -438,20 +438,44 @@ struct VideoPlayerPage {
     if (it && it.aspect !== undefined && it.aspect > 0) return it.aspect;
     return Number.isFinite(this.ar) && this.ar > 0 ? this.ar : 16 / 9;
   }
-  /** 按画幅算卡高：宽度铺满，竖屏最多整屏高（超出裁掉）；上下各留 10vp，避免相邻卡紧贴 */
+  /** 竖屏视频比例模式；横屏视频不受影响（固定 free） */
+  private shortRatioForAspect(a: number): string {
+    if (!(a > 0) || a >= 1) return 'free';
+    return (this.shortVideoRatio === 'height' || this.shortVideoRatio === 'width'
+      || this.shortVideoRatio === 'stretch') ? this.shortVideoRatio : 'free';
+  }
+  /** 卡高：free=按画幅完整显示；等高/等宽/拉伸=整屏（文字和控制仍留在屏内） */
+  private shortCardHForAspect(a: number): number {
+    if (this.shortRatioForAspect(a) === 'free') {
+      return Math.max(1, Math.min(this.ch, this.cw / a));
+    }
+    return Math.max(1, this.ch);
+  }
+  /** 视频画面矩形：free=完整 contain；等高=高度铺满；等宽=宽度铺满；拉伸=整屏（FIT 拉伸） */
+  private shortSurfaceWForAspect(a: number): number {
+    const mode: string = this.shortRatioForAspect(a);
+    if (mode === 'height') return Math.max(1, this.ch * a);
+    if (mode === 'width' || mode === 'stretch') return Math.max(1, this.cw);
+    return Math.max(1, Math.min(this.cw, this.ch * a));
+  }
+  private shortSurfaceHForAspect(a: number): number {
+    const mode: string = this.shortRatioForAspect(a);
+    if (mode === 'height' || mode === 'stretch') return Math.max(1, this.ch);
+    if (mode === 'width') return Math.max(1, this.cw / a);
+    return Math.max(1, Math.min(this.ch, this.cw / a));
+  }
   private shortAspectH(a: number): number {
-    const slotH: number = Math.min(this.ch, this.cw / a);
-    return Math.max(1, slotH - 20);
+    return this.shortCardHForAspect(a);
   }
   private shortVideoAspect(): number {
     return this.shortItemAspect(this.shortItem());
   }
   private shortCardW(): number {
-    // 视频区左右铺满手机宽度（横竖屏一致）
+    // 卡片/文字/控制始终铺满手机宽度；画面矩形单独由 shortSurfaceWForAspect 决定
     return Math.max(1, this.cw);
   }
   private shortCardH(): number {
-    return this.shortAspectH(this.shortVideoAspect());
+    return this.shortCardHForAspect(this.shortVideoAspect());
   }
   private shortCardX(): number {
     return Math.max(0, (this.cw - this.shortCardW()) / 2);
@@ -459,15 +483,38 @@ struct VideoPlayerPage {
   private shortCardY(): number {
     return Math.max(0, (this.ch - this.shortCardH()) / 2);
   }
+  /** 横屏卡矮、下方留白足够：信息移到视频外（竖屏/方卡仍放卡内底部） */
+  private shortInfoOutside(): boolean {
+    if (this.shortVideoAspect() <= 1.05) return false;
+    const gap: number = this.shortBottomY() - (this.shortCardY() + this.shortCardH());
+    return gap >= 158;
+  }
+  /** 切条阈值：比原先的 28% 卡位距离短（约屏高 16%），快速轻甩再走速度判定 */
+  private shortSwitchThreshold(): number {
+    return Math.max(1, Math.min(this.ch * 0.16, this.shortCardH() * 0.28));
+  }
   /** 视频层（XComponent）几何：过渡期用目标画幅，落地时与当前条画幅重合 → 不闪变 */
   private shortPlateAspect(): number {
     return this.shortSlideAspect > 0 ? this.shortSlideAspect : this.shortVideoAspect();
   }
+  private shortSurfaceW(): number {
+    return this.shortSurfaceWForAspect(this.shortPlateAspect());
+  }
+  private shortSurfaceH(): number {
+    return this.shortSurfaceHForAspect(this.shortPlateAspect());
+  }
+  private shortSurfaceX(): number {
+    return (this.cw - this.shortSurfaceW()) / 2;
+  }
+  private shortSurfaceY(): number {
+    return (this.ch - this.shortSurfaceH()) / 2;
+  }
+  /** 兼容旧调用：视频层高度/位置现在取实际画面矩形 */
   private shortPlateH(): number {
-    return this.shortAspectH(this.shortPlateAspect());
+    return this.shortSurfaceH();
   }
   private shortPlateY(): number {
-    return Math.max(0, (this.ch - this.shortPlateH()) / 2);
+    return this.shortSurfaceY();
   }
 
   /** ⭐ 关灯模式：视频 fit 放大填满屏幕（保留最小边距），XComponent 实际改尺寸重绘放大 */
@@ -504,9 +551,9 @@ struct VideoPlayerPage {
 
   /** ⭐ 常驻播放器层矩形：非全屏跟踪占位槽；全屏为整屏；进出全屏期间在两者间连续插值 */
   private ovRectX(): number {
-    // 短视频：常驻层固定在视频卡矩形；滑动位移由外层 .translate(shortDragY) 叠加
+    // 短视频：常驻层固定在画面矩形；滑动位移由外层 .translate(shortDragY) 叠加
     // （只平移、不改 surface 尺寸/裁剪面，避免黑屏）
-    if (this.isShortVideo()) return this.shortCardX();
+    if (this.isShortVideo()) return this.shortSurfaceX();
     if (this.fsEntering) return this.fsLerpSnapX;
     if (!this.fs) return this.ovX;
     if (this.fsLerpDir === 1) return this.fsLerpSnapX * (1 - this.fsLerpT());
@@ -522,7 +569,7 @@ struct VideoPlayerPage {
     return 0;
   }
   private ovRectW(): number {
-    if (this.isShortVideo()) return this.cw;
+    if (this.isShortVideo()) return this.shortSurfaceW();
     if (this.fsEntering) return Math.max(1, this.fsLerpSnapW);
     if (!this.fs) return Math.max(1, this.ovW);
     if (this.fsLerpDir === 1) return Math.max(1, this.fsLerpSnapW + (this.cw - this.fsLerpSnapW) * this.fsLerpT());
@@ -540,7 +587,7 @@ struct VideoPlayerPage {
   /** ⭐ 常驻层内视频实际尺寸（复刻各分支原 XComponent 尺寸表达式；⚠ 不可经 get xcW/xcH 取——getter 在普通方法中返回 undefined）
      进出全屏期间连续插值，NaN/非正值兜底防 surface 被杀 */
   private ovVideoW(): number {
-    if (this.isShortVideo()) return this.cw;
+    if (this.isShortVideo()) return this.shortSurfaceW();
     let t: number;
     if (this.fs) {
       // ⭐ 退出动画（dir=2）终点=非全屏目标尺寸（横屏=lsvw，竖屏=updatePortraitSize 已重算）：
@@ -647,7 +694,7 @@ struct VideoPlayerPage {
    *   ⇒ 正确的口径就是"播放器区域"：全屏时黑边属于播放器，弹幕应当铺满；非全屏时不得越出视频槽。
    */
   private ovDanmakuCW(): number {
-    if (this.isShortVideo()) return this.cw;
+    if (this.isShortVideo()) return this.shortSurfaceW();
     if (this.fs) return Math.max(1, this.cw);
     if (this.isLs || this.isLandscapeVertical) return Math.max(1, this.lsvw);
     if (this.isLightsOff && !this.isLandscapeVertical) return Math.max(1, this.loVideoWidth());
@@ -918,13 +965,54 @@ struct VideoPlayerPage {
   @State shortSlideCoverOpacity: number = 1
   @State shortSlideAspect: number = 0
   private shortSlideGen: number = 0
-  // ⭐ 关灯短视频背景交叉淡入：切换时新封面压着旧封面淡入，避免背景硬跳
-  @State shortBgPrev: string = ''
-  @State shortBgCur: string = ''
-  @State shortBgFade: number = 1
+  // ⭐ 关灯短视频背景：两层常驻图层交替做交叉淡入。可见层的图源永不替换，
+  //    新封面只装进当前不可见的图层，等它 onComplete 解码完再开始淡入。
+  @State shortBgA: string = ''
+  @State shortBgB: string = ''
+  /** 不透明的旧背景垫底：两层交叉时永远不会透出黑色 */
+  @State shortBgBack: string = ''
+  /** 0=A 层可见，1=B 层可见 */
+  @State shortBgActive: number = 0
+  /** 正在淡入的层：0=A，1=B，-1=没有。旧层保持 opacity=1 垫底，避免两层都半透明时透出黑色 */
+  @State shortBgIncoming: number = -1
+  @State shortBgFade: number = 0
+  /** 待切换的背景封面：先记住，等新视频真正出首帧后再与旧背景自然交叉淡入 */
+  @State shortBgNext: string = ''
+  private shortBgGen_: number = 0
+  private shortBgPending_: number = 0
+  private shortBgBusy_: boolean = false
   /** 隐藏卡片文字（标题/简介/标签/时间/播放/弹幕），底部左侧圆形玻璃按钮切换 */
   @State shortTextHidden: boolean = false
+  /** 卡片文字显隐动画进度：1=完全显示，0=完全隐藏（配合透明度+下移） */
+  @State shortTextAnim: number = 1
+  /** 切条时标题/简介入场进度：0=隐藏，1=显示（等简介加载完再淡入上浮） */
+  @State shortInfoIn: number = 1
+  /** 切条时顶部栏入场进度：与标题/简介同步淡入 */
+  @State shortTopIn: number = 1
+  // ⭐ 短视频设置：竖屏比例 + 左下角按钮隐藏范围（多选 top/bottom/text）
+  @State shortVideoRatio: string = 'free' // free/height/width/stretch
+  @State shortHideScopes: string[] = ['text']
+  /** 短视频背景磨砂模糊度 0-100（映射到 backdropBlur 半径） */
+  @State shortBgBlur: number = 100
+  /** 短视频背景明暗 0-100（0=最亮，100=最暗/关闭背景） */
+  @State shortBgDim: number = 80
+  @State shortUiHidden: boolean = false
+  @State shortTopHidden: boolean = false
+  @State shortBottomHidden: boolean = false
+  @State shortSettingsSheetShow: boolean = false
   private shortGen: number = 0
+  /** 短视频切条换源中：只在这段时间忽略服务端续播点（进入短视频本身继续当前进度）。
+   *  用计数而不是布尔：连续快速滑动时上一轮 initP 的 finally 不能把新一轮的标记提前清掉。 */
+  private shortSwitchLoading_: number = 0
+  /** 黑场切条：新视频先全黑，主播放器首帧到达后从黑色淡入。
+   *  必须是 @State：邻居卡的封面/标题显隐都依赖它，普通成员变量不会触发属性刷新。 */
+  @State shortBlackSwitch_: boolean = false
+  /** 邻居卡黑场渐入进度：0=透明（只露背景模糊）→ 1=纯黑，避免一拖动就瞬间变黑 */
+  @State shortBlackOpacity: number = 0
+  /** 黑场渐入代次：回弹/切条时让上一轮尚未开始的渐入动画失效 */
+  private shortBlackFadeGen_: number = 0
+  /** 松手瞬间的纵向速度（vp/s）：快速轻甩用速度补足距离，避免每次都要拖很长 */
+  private shortDragVelocityY: number = 0
   // ⭐ 下一条整链路预加载：提前取流 + 起转播站 + 预取首段（切换时直接接管，起播几乎无等待）
   private shortPreloadBridge_: DashPlayerBridge | null = null
   private shortPreloadUrl_: string = ''
@@ -943,7 +1031,17 @@ struct VideoPlayerPage {
   private previewPendingBvid_: string = ''
   private previewPendingCid_: number = 0
   private previewPlaying_: boolean = false
+  /** 拖动期间是否已冻结主视频（不改 this.play，取消后恢复） */
+  private shortMainPausedForDrag_: boolean = false
   @State shortPreviewReady: boolean = false
+  /** 当前预览播放器对应的 bvid：防止滑动/切条错位时露出上一条/别的视频的首帧 */
+  private previewReadyBvid_: string = ''
+  // ⭐ 落地首帧交接：主播放器还没出帧时，用预览首帧压在卡位上，等首帧再释放
+  @State shortPreviewHold: boolean = false
+  /** 换源瞬间隐藏主视频 surface，避免旧 surface 复位时闪回首帧 */
+  @State shortMainSurfaceHidden: boolean = false
+  private shortMainFrameReady_: boolean = false
+  private shortHoldTimer: number = -1
   private shortFetching: boolean = false
   private shortCommentsAid: number = 0
   private shortTouchX: number = 0
@@ -2810,6 +2908,7 @@ struct VideoPlayerPage {
     }
     this.refreshDanmakuApiSource();
     this.loadDanmakuDisplaySettings();
+    this.loadShortVideoPrefs();
     logInfo('[VPP] 同步段继续（弹幕数据源改异步，不阻塞参数解析）');
 
     // ⭐ 同步获取显示方向与尺寸，确保首次 build() 使用正确的 isLs/cw/ch/lsvw（不等 async initW）
@@ -3848,6 +3947,9 @@ struct VideoPlayerPage {
    * 优先级：路由进度（历史记录，更精确）> 服务端续播点。已在片尾的位置忽略，避免打开即结束。
    */
   private applyServerResumePoint(result: PlayUrlResult): void {
+    // ⭐ 只有「短视频切条换源」这一条路径要从 0 起播（预览首帧是 0 秒，必须对齐）；
+    //    进入短视频模式 / 普通播放仍按路由或服务端续播点接续，不能一律清零。
+    if (this.shortSwitchLoading_ > 0) return;
     if (this.initialProgress_ > 0) return;   // 路由已带进度，尊重它
     const ms: number = result.lastPlayTimeMs ?? 0;
     if (ms <= 0) return;
@@ -3991,6 +4093,10 @@ struct VideoPlayerPage {
     this.clearGestureHint_();
     this.clearLightBtnTimer();
     this.stopShortPreload();
+    this.shortBgNext = '';
+    this.shortBgGen_++;
+    this.shortBgPending_ = 0;
+    this.shortBgBusy_ = false;
     animateTo({ duration: 300, curve: Curve.Ease }, () => {
       this.isLightsOff = false;
       this.loBgScale = 1;
@@ -4222,6 +4328,150 @@ struct VideoPlayerPage {
     this.shortIndex = idx;
   }
 
+  /** 左下角按钮：按 shortHideScopes 一次隐藏/显示顶部栏、底部栏、标题简介 */
+  private shortScopeEnabled(scope: string): boolean {
+    return this.shortHideScopes.indexOf(scope) >= 0;
+  }
+
+  /** 短视频设置弹层的自适应颜色：浅色模式下用深字 + 白色磨砂卡片，深色模式用白字 */
+  private shortSheetTextColor(): string {
+    return this.isDarkMode ? '#FFFFFF' : '#111111';
+  }
+
+  private shortSheetHintColor(): string {
+    return this.isDarkMode ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.55)';
+  }
+
+  private shortSheetCardBg(): string {
+    return this.isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.62)';
+  }
+
+  private shortSheetCardBorder(): string {
+    return this.isDarkMode ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.10)';
+  }
+
+  private shortSheetSelectedBg(): string {
+    return this.isDarkMode ? 'rgba(183,227,58,0.16)' : 'rgba(183,227,58,0.26)';
+  }
+
+  private shortSheetAccent(): string {
+    return this.isDarkMode ? this.customThemeColor : '#5A8A00';
+  }
+
+  private applyShortHidden(hidden: boolean): void {
+    this.shortUiHidden = hidden;
+    this.shortTopHidden = hidden && this.shortScopeEnabled('top');
+    this.shortBottomHidden = hidden && this.shortScopeEnabled('bottom');
+    this.shortTextHidden = hidden && this.shortScopeEnabled('text');
+    this.shortTextAnim = this.shortTextHidden ? 0 : 1;
+  }
+
+  private toggleShortVideoBars(): void {
+    if (this.shortHideScopes.length === 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '未选择要隐藏的内容', duration: 1500 });
+      return;
+    }
+    const next: boolean = !this.shortUiHidden;
+    this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseInOut }, () => {
+      this.applyShortHidden(next);
+    });
+  }
+
+  private async loadShortVideoPrefs(): Promise<void> {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const pref = await preferences.getPreferences(ctx, 'my_app_settings');
+      const ratio = await pref.get('shortVideoRatio', 'free') as string;
+      if (ratio === 'free' || ratio === 'height' || ratio === 'width' || ratio === 'stretch') {
+        this.shortVideoRatio = ratio;
+      }
+      const raw = await pref.get('shortHideScopes', '["text"]') as string;
+      try {
+        const arr = JSON.parse(raw) as string[];
+        if (Array.isArray(arr)) {
+          const valid: string[] = [];
+          for (const s of arr) {
+            if ((s === 'top' || s === 'bottom' || s === 'text') && valid.indexOf(s) < 0) {
+              valid.push(s);
+            }
+          }
+          this.shortHideScopes = valid.length > 0 ? valid : ['text'];
+        }
+      } catch (_) { }
+      // 新默认值迁移：模糊度 100%、明暗 80%。只做一次，之后用户拖动过的值优先。
+      const bgVer = await pref.get('shortBgDefaultsVersion', 0) as number;
+      if (typeof bgVer !== 'number' || bgVer < 1) {
+        this.shortBgBlur = 100;
+        this.shortBgDim = 80;
+        await pref.put('shortBgBlur', 100);
+        await pref.put('shortBgDim', 80);
+        await pref.put('shortBgDefaultsVersion', 1);
+        await pref.flush();
+      } else {
+        const blurRaw = await pref.get('shortBgBlur', 100) as number;
+        if (typeof blurRaw === 'number' && Number.isFinite(blurRaw)) {
+          this.shortBgBlur = Math.max(0, Math.min(100, Math.round(blurRaw)));
+        }
+        const dimRaw = await pref.get('shortBgDim', 80) as number;
+        if (typeof dimRaw === 'number' && Number.isFinite(dimRaw)) {
+          this.shortBgDim = Math.max(0, Math.min(100, Math.round(dimRaw)));
+        }
+      }
+    } catch (e) {
+      logWarn(`[ShortVideo] 读取设置失败: ${errMsg(e)}`);
+    }
+  }
+
+  private saveShortVideoPref(key: string, value: string): void {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      preferences.getPreferences(ctx, 'my_app_settings').then((pref) => {
+        pref.put(key, value).then(() => {
+          pref.flush();
+        });
+      });
+    } catch (e) {
+      logError(`[ShortVideo] 保存设置失败: ${errMsg(e)}`);
+    }
+  }
+
+  private setShortVideoRatio(mode: string): void {
+    if (this.shortVideoRatio === mode) return;
+    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseInOut }, () => {
+      this.shortVideoRatio = mode;
+    });
+    this.saveShortVideoPref('shortVideoRatio', mode);
+  }
+
+  /** 滑块 0-100 → backdropBlur 半径 0-120 */
+  private shortBgBlurRadius(): number {
+    return Math.round(this.shortBgBlur * 1.2);
+  }
+  /** 滑块 0-100 → 背景压暗透明度 0-0.75；100% 特殊处理为关闭背景（纯黑） */
+  private shortBgDimOpacity(): number {
+    if (this.shortBgDim >= 100) return 1;
+    return this.shortBgDim / 100 * 0.75;
+  }
+
+  private toggleShortHideScope(scope: string): void {
+    const list: string[] = this.shortHideScopes.slice();
+    const idx: number = list.indexOf(scope);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    } else {
+      list.push(scope);
+    }
+    this.shortHideScopes = list;
+    this.saveShortVideoPref('shortHideScopes', JSON.stringify(list));
+    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
+      if (list.length === 0) {
+        this.applyShortHidden(false);
+      } else if (this.shortUiHidden) {
+        this.applyShortHidden(true);
+      }
+    });
+  }
+
   private enterShortVideoMode(): void {
     if (this.isPgc_ || !this.vi.bvid) return;
     this.buildShortFeed();
@@ -4232,6 +4482,9 @@ struct VideoPlayerPage {
     }
     this.shortDragY = 0;
     this.shortSettling = false;
+    this.shortBlackSwitch_ = false;
+    this.shortBlackOpacity = 0;
+    this.shortBlackFadeGen_++;
     this.shortSwitching = false;
     this.shortCover = '';
     this.shortCoverFadeGen++;
@@ -4240,13 +4493,34 @@ struct VideoPlayerPage {
     this.shortSlideCover = '';
     this.shortSlideCoverOpacity = 1;
     this.shortSlideAspect = 0;
-    this.shortBgPrev = this.vi.cover;
-    this.shortBgCur = this.vi.cover;
-    this.shortBgFade = 1;
+    this.shortBgA = this.vi.cover;
+    this.shortBgB = '';
+    this.shortBgBack = this.vi.cover;
+    this.shortBgActive = 0;
+    this.shortBgIncoming = -1;
+    this.shortBgFade = 0;
+    this.shortBgNext = '';
+    this.shortBgGen_++;
+    this.shortBgPending_ = 0;
+    this.shortBgBusy_ = false;
     this.shortTextHidden = false;
-    // 进入短视频卡片：铺满卡片（竖屏视频按宽铺满，超出的上下部分裁掉，不留黑边）
+    this.shortTextAnim = 1;
+    this.shortInfoIn = 1;
+    this.shortTopIn = 1;
+    this.shortUiHidden = false;
+    this.shortTopHidden = false;
+    this.shortBottomHidden = false;
+    this.shortMainPausedForDrag_ = false;
+    this.shortPreviewHold = false;
+    this.shortMainSurfaceHidden = false;
+    this.shortMainFrameReady_ = false;
+    if (this.shortHoldTimer >= 0) {
+      clearTimeout(this.shortHoldTimer);
+      this.shortHoldTimer = -1;
+    }
+    // 进入短视频卡片：完整显示（FIT），空出区域由模糊封面背景填充，不裁画面
     try {
-      if (this.av) this.av.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT_CROP;
+      if (this.av) this.av.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT;
     } catch (e) {
       logWarn(`[ShortVideo] 设置 scaleType 失败: ${errMsg(e)}`);
     }
@@ -4324,6 +4598,14 @@ struct VideoPlayerPage {
   }
   private shortNeighborY(dir: number): number {
     return Math.max(0, (this.ch - this.shortNeighborH(dir)) / 2);
+  }
+  /** 预览播放器必须正好是“下一条”，否则宁可不露（防止错位时露出别的视频帧） */
+  private shortPreviewMatchesNext(): boolean {
+    const it: ShortVideoFeedItem | undefined = this.shortNeighborItem(1);
+    return this.shortPreviewReady
+      && it !== undefined
+      && it.bvid.length > 0
+      && this.previewReadyBvid_ === it.bvid;
   }
 
   /** 粗略文本宽（vp）：数字 6 / 小数点 3 / 中文 11；用于胶囊自适应宽度 */
@@ -4584,11 +4866,17 @@ struct VideoPlayerPage {
   }
 
   private releaseShortPreview(): void {
+    if (this.shortHoldTimer >= 0) {
+      clearTimeout(this.shortHoldTimer);
+      this.shortHoldTimer = -1;
+    }
+    this.shortPreviewHold = false;
     this.previewGen_++;
     this.previewPlaying_ = false;
     const p = this.avPreview;
     this.avPreview = null;
     this.shortPreviewReady = false;
+    this.previewReadyBvid_ = '';
     this.previewPendingUrl_ = '';
     this.previewPendingBvid_ = '';
     this.previewPendingCid_ = 0;
@@ -4601,16 +4889,35 @@ struct VideoPlayerPage {
     }
   }
 
-  /** 上滑开始：让第二路预览真正播放（静音），拖动时不是一张静止封面 */
-  private startShortPreviewPlayback(): void {
-    if (this.previewPlaying_ || !this.shortPreviewReady) return;
-    const p = this.avPreview;
-    if (!p) return;
-    this.previewPlaying_ = true;
-    p.play().catch((e: Error): void => {
-      logWarn(`[ShortVideo] 预览播放失败: ${e.message}`);
-      this.previewPlaying_ = false;
+  /** 主播放器首帧已出 / 超时：结束预览压帧 */
+  private finishShortPreviewHold(): void {
+    const purl: string = this.previewPendingUrl_;
+    const pbvid: string = this.previewPendingBvid_;
+    const pcid: number = this.previewPendingCid_;
+    this.releaseShortPreview();
+    // hold 期间被推迟的“下一条预览”现在补准备
+    if (purl.length > 0 && pbvid.length > 0) {
+      this.prepareShortPreview(pbvid, pcid, purl);
+    }
+  }
+
+  /** 黑场/封面淡出：prepared 或首帧到达时调用，避免遮罩挂在 prepared 之后不消失 */
+  private fadeShortCover(): void {
+    if (!this.shortSwitching) return;
+    const fadeGen: number = this.shortCoverFadeGen;
+    animateTo({ duration: 300, curve: Curve.EaseOut }, (): void => {
+      this.shortCoverFade = 0;
     });
+    setTimeout((): void => {
+      if (fadeGen !== this.shortCoverFadeGen) return;
+      // 保持 shortCoverFade=0，不要在这里重置成 1：
+      // 否则短切换的下一帧重渲染可能把黑层以不透明度 1 画出来，形成一帧黑闪。
+      this.shortSwitching = false;
+      this.shortCover = '';
+      this.shortBlackSwitch_ = false;
+      this.shortBlackOpacity = 0;
+      this.shortBlackFadeGen_++;
+    }, 320);
   }
 
   /** 回弹/取消：暂停并回到 0，下次拖动仍从首帧开始 */
@@ -4626,12 +4933,43 @@ struct VideoPlayerPage {
     }
   }
 
+  /** 拖动时冻结当前主视频（不改 this.play，取消后恢复），避免旧画面在下面继续动 */
+  private pauseShortMainForDrag(): void {
+    if (this.shortMainPausedForDrag_ || !this.play || !this.av) return;
+    try {
+      this.av.pause();
+      this.avAudio?.pause();
+      this.shortMainPausedForDrag_ = true;
+    } catch (e) {
+      logWarn(`[ShortVideo] 拖动暂停主视频失败: ${errMsg(e)}`);
+    }
+  }
+
+  private resumeShortMainAfterDrag(): void {
+    if (!this.shortMainPausedForDrag_) return;
+    this.shortMainPausedForDrag_ = false;
+    if (!this.play || !this.av) return;
+    try {
+      this.av.play();
+      this.avAudio?.play();
+    } catch (e) {
+      logWarn(`[ShortVideo] 恢复主视频失败: ${errMsg(e)}`);
+    }
+  }
+
   /**
    * 下一条首帧预览：第二个 SURFACE + 第二个 AVPlayer，prepare 后停在首帧。
    * 滑入时邻居卡不再显示海报，而是真实画面；落地后主播放器从 0 起播，画面连续。
    */
   private async prepareShortPreview(bvid: string, cid: number, url: string): Promise<void> {
     if (!bvid || url.length === 0) return;
+    // 当前正用这路预览压住卡位，不能释放；等 hold 结束再准备下一条
+    if (this.shortPreviewHold) {
+      this.previewPendingUrl_ = url;
+      this.previewPendingBvid_ = bvid;
+      this.previewPendingCid_ = cid;
+      return;
+    }
     this.releaseShortPreview();
     const gen: number = this.previewGen_;
     for (let i = 0; i < 60 && this.previewSurfaceId_.length === 0; i++) {
@@ -4659,8 +4997,8 @@ struct VideoPlayerPage {
         if (st === 'initialized') {
           try {
             player.surfaceId = this.previewSurfaceId_;
-            // 与主播放器一致：铺满卡片，否则竖屏预览会出现左右黑边
-            player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT_CROP;
+            // 与主播放器一致：FIT 完整显示，避免裁切画面
+            player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT;
           } catch (e) {
             logWarn(`[ShortVideo] 预览绑定 surface 失败: ${errMsg(e)}`);
           }
@@ -4669,16 +5007,22 @@ struct VideoPlayerPage {
           });
         } else if (st === 'prepared') {
           try {
-            player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT_CROP;
+            player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT;
             player.setVolume(0);
           } catch (e) { }
-          this.shortPreviewReady = true;
-          logInfo(`[ShortVideo] 预览首帧就绪: ${bvid} cid=${cid}`);
-          // 播放一小段再暂停，确保首帧真的画到 SURFACE 上
+          // 先播一小段把首帧真正画到 SURFACE，再暂停并 seek(0)；
+          // 稳定在首帧后才标记 ready，避免“预热播放”的几帧被用户看到。
           player.play().then((): void => {
             setTimeout((): void => {
               if (gen !== this.previewGen_ || this.previewPlaying_) return;
-              try { player.pause(); } catch (e) { }
+              try {
+                player.pause();
+                player.seek(0);
+              } catch (e) { }
+              if (gen !== this.previewGen_) return;
+              this.previewReadyBvid_ = bvid;
+              this.shortPreviewReady = true;
+              logInfo(`[ShortVideo] 预览首帧就绪: ${bvid} cid=${cid}`);
             }, 180);
           }).catch((e: Error): void => {
             logWarn(`[ShortVideo] 预览起播失败: ${e.message}`);
@@ -4762,38 +5106,21 @@ struct VideoPlayerPage {
     const gen: number = ++this.shortGen;
     if (deferVisual) this.ld = true;
 
-    // 目标条正好是正在预加载的那条：等它就绪（最多 1.5s），就绪后 initP 直接接管
-    if (this.shortPreloadBvid_ === item.bvid && this.shortPreloadPromise_ !== null) {
-      logInfo(`[ShortVideo] 等待下一条预加载就绪: ${item.bvid}`);
-      const preP: Promise<boolean> = this.shortPreloadPromise_.then((): boolean => true).catch((): boolean => false);
-      const timeoutP: Promise<boolean> = new Promise<boolean>((resolve: (v: boolean) => void): void => {
-        setTimeout((): void => resolve(false), 1500);
-      });
-      await Promise.race([preP, timeoutP]);
-      if (gen !== this.shortGen) return;
-    }
-
     this.flushShortProgress();
 
-    // 背景先交叉淡入：旧封面垫底、新封面淡入，和卡片滑动同时进行
-    this.shortBgPrev = this.shortBgCur.length > 0 ? this.shortBgCur : this.vi.cover;
-    this.shortBgCur = item.cover;
-    this.shortBgFade = 0;
-    animateTo({ duration: 420, curve: Curve.EaseOut }, (): void => {
-      this.shortBgFade = 1;
-    });
+    // 背景不在这里切：等新播放器首帧后再做旧→新的交叉淡入（见 startShortBgCrossfade）
 
     if (!deferVisual) {
       this.shortIndex = target;
       this.shortDragY = 0;
       this.shortSwitching = true;
-      this.shortCover = item.cover;
+      this.shortCover = this.shortBlackSwitch_ ? '' : item.cover;
       this.shortCoverFadeGen++;
       this.shortCoverFade = 1;
     } else {
-      // 过渡中：画面上仍保留旧条（出卡用短封面快照，入卡是邻居），
-      // 但播放器立刻开始准备；落地时 initP 已经完成，直接出首帧。
-      this.shortSwitching = false;
+      // 过渡中：画面上仍保留旧条（出卡是旧视频，入卡是邻居），但 VI/标题立刻切到新条，
+      // 这样落地时黑场遮罩下面是正确的新视频信息；播放器随后再准备。
+      this.shortSwitching = this.shortBlackSwitch_;
       this.shortCover = '';
     }
     this.vd = null;
@@ -4824,6 +5151,18 @@ struct VideoPlayerPage {
     this.loadingRepliesMap.clear();
     this.repliesVersion = 0;
 
+    // 目标条正好是正在预加载的那条：等它就绪（最多 1.5s），就绪后 initP 直接接管。
+    // 放在 VI/标题更新之后：黑场期间界面信息已是新条，不会先闪一下旧标题。
+    if (this.shortPreloadBvid_ === item.bvid && this.shortPreloadPromise_ !== null) {
+      logInfo(`[ShortVideo] 等待下一条预加载就绪: ${item.bvid}`);
+      const preP: Promise<boolean> = this.shortPreloadPromise_.then((): boolean => true).catch((): boolean => false);
+      const timeoutP: Promise<boolean> = new Promise<boolean>((resolve: (v: boolean) => void): void => {
+        setTimeout((): void => resolve(false), 1500);
+      });
+      await Promise.race([preP, timeoutP]);
+      if (gen !== this.shortGen) return;
+    }
+
     this.release();
     LiveViewHelper.end();
 
@@ -4842,6 +5181,8 @@ struct VideoPlayerPage {
       this.err = '获取视频详情失败';
       this.ld = false;
       logWarn(`[ShortVideo] 详情为空: ${item.bvid}`);
+      // 详情失败也把标题/顶部栏放出来（简介为空），否则黑场上什么都不显示
+      this.revealShortMeta(gen);
       return;
     }
 
@@ -4860,7 +5201,18 @@ struct VideoPlayerPage {
     // ⭐ 先起播：把互动状态/关注/相关推荐都挪到 initP 之后（原先串行等两个网络请求，
     //    白白给"换条后先看到封面"增加 ~280ms）。
     this.updateShortItem(target, d);
-    await this.initP();
+    // 简介已到手：标题/简介 + 顶部栏一起淡入（顶部栏的播放/弹幕等统计也已更新）
+    this.revealShortMeta(gen);
+    // 短视频切条：下一条一律从 0 自动播放（不继承上一条的暂停/结束状态）
+    this.play = true;
+    this.shortMainFrameReady_ = false;
+    // 切条换源期间忽略服务端续播点，保证新视频从 0 起播、与预览首帧对齐
+    this.shortSwitchLoading_++;
+    try {
+      await this.initP();
+    } finally {
+      if (this.shortSwitchLoading_ > 0) this.shortSwitchLoading_--;
+    }
     if (gen !== this.shortGen) return;
     logInfo(`[ShortVideo] 换源完成: index=${target}, bvid=${item.bvid}, cid=${this.vi.cid}`);
 
@@ -4894,15 +5246,154 @@ struct VideoPlayerPage {
     }
   }
 
+  private shortBgVisible(): string {
+    return this.shortBgActive === 0 ? this.shortBgA : this.shortBgB;
+  }
+  private shortBgAOpacity(): number {
+    if (this.shortBgActive === 0) return 1 - this.shortBgFade;
+    if (this.shortBgIncoming === 0) return this.shortBgFade;
+    return 0;
+  }
+  private shortBgBOpacity(): number {
+    if (this.shortBgActive === 1) return 1 - this.shortBgFade;
+    if (this.shortBgIncoming === 1) return this.shortBgFade;
+    return 0;
+  }
+
+  /** 新背景图已解码：等一帧让 opacity=0 生效后再并行交叉淡入 */
+  private onShortBgImageLoaded(): void {
+    const gen: number = this.shortBgPending_;
+    if (gen <= 0 || gen !== this.shortBgGen_) return;
+    this.shortBgPending_ = 0;
+    // 等一帧：确保新层以 opacity=0 挂上、旧层仍可见，再启动动画；
+    // 否则缓存命中的图片会直接以终值出现，表现为“瞬间变成新背景”。
+    setTimeout((): void => {
+      if (gen !== this.shortBgGen_) return;
+      // 旧层 1-fade 渐隐 + 新层 fade 渐显，并行交叉；两层用 PLUS 叠加在黑底上，
+      // 总权重恒为 1，不会在中间露出黑色。
+      animateTo({
+        duration: 1000,
+        curve: Curve.FastOutSlowIn,
+        onFinish: (): void => {
+          if (gen !== this.shortBgGen_) return;
+          // 动画真正结束后再交换可见层（此时 fade 正好 1，交换不产生任何亮度变化）
+          this.shortBgActive = this.shortBgIncoming;
+          this.shortBgIncoming = -1;
+          this.shortBgFade = 0;
+          this.shortBgBusy_ = false;
+          if (this.shortBgNext === this.shortBgVisible()) this.shortBgNext = '';
+          if (this.shortBgNext.length > 0) this.startShortBgCrossfade();
+        }
+      }, (): void => {
+        this.shortBgFade = 1;
+      });
+    }, 24);
+  }
+
+  /** 新视频首帧已出：旧背景保持到现在，新封面解码完成后 1s 交叉淡入 */
+  private startShortBgCrossfade(): void {
+    // 明暗 100%：背景已关闭，纯黑，不需要再切换背景
+    if (this.shortBgDim >= 100) {
+      this.shortBgNext = '';
+      return;
+    }
+    if (this.shortBgNext.length === 0 || this.shortBgNext === this.shortBgVisible()) {
+      this.shortBgNext = '';
+      return;
+    }
+    // 上一轮淡入还没结束：保留最新的 shortBgNext，等它结束后再开始
+    if (this.shortBgBusy_) return;
+    const gen: number = ++this.shortBgGen_;
+    this.shortBgPending_ = 0;
+    this.shortBgBusy_ = true;
+    const next: string = this.shortBgNext;
+    // 把当前可见背景放到不透明垫底层；它在可见层下面，换源不可见
+    const solid: string = this.shortBgVisible();
+    if (solid.length > 0) this.shortBgBack = solid;
+    const incoming: number = this.shortBgActive === 0 ? 1 : 0;
+    this.shortBgIncoming = incoming;
+    this.shortBgFade = 0;
+    // 只把新封面装进“当前不可见”的那一层；可见层的图源永远不动，绝不在这层换图
+    if (incoming === 0) {
+      this.shortBgA = next;
+    } else {
+      this.shortBgB = next;
+    }
+    // 新层此时 opacity=0；等它的 onComplete 解码完成再开始淡入
+    this.shortBgPending_ = gen;
+    // 兜底：缓存命中时 onComplete 可能不回调，700ms 后仍开始
+    setTimeout((): void => {
+      if (this.shortBgPending_ === gen && gen === this.shortBgGen_) {
+        this.onShortBgImageLoaded();
+      }
+    }, 700);
+  }
+
   private settleShortDrag(target: number): void {
     this.pauseShortPreview();
+    // 回弹/取消：把拖动期间冻结的主视频恢复播放
+    this.resumeShortMainAfterDrag();
+    this.shortMainSurfaceHidden = false;
+    this.shortSlideCover = '';
+    this.shortSlideCoverOpacity = 1;
     this.shortSettling = true;
     animateTo({ duration: 240, curve: Curve.EaseOut }, (): void => {
       this.shortDragY = target;
     });
+    // 回弹时黑场随之淡出，避免邻居卡在回弹途中突然露出封面/文案
+    this.shortBlackFadeGen_++;
+    animateTo({ duration: 200, curve: Curve.EaseOut }, (): void => {
+      this.shortBlackOpacity = 0;
+    });
     setTimeout((): void => {
       this.shortSettling = false;
+      // 保持黑场直到回弹动画结束，避免邻居卡在回弹途中露出封面
+      this.shortBlackSwitch_ = false;
     }, 255);
+  }
+
+  /** 拖动开始：邻居卡从透明渐入纯黑（不露下一条封面/首帧/标题） */
+  private beginShortBlackFade(): void {
+    if (this.shortSettling || this.shortBlackSwitch_) return;
+    this.shortBlackSwitch_ = true;
+    this.shortBlackOpacity = 0;
+    const gen: number = ++this.shortBlackFadeGen_;
+    // 等一帧让黑层先以 0 透明度挂上，再开始动画；否则新节点会直接以终值创建，看不到渐入
+    setTimeout((): void => {
+      if (gen !== this.shortBlackFadeGen_ || !this.shortBlackSwitch_) return;
+      animateTo({ duration: 180, curve: Curve.EaseOut }, (): void => {
+        this.shortBlackOpacity = 1;
+      });
+    }, 16);
+  }
+
+  /** 松手切条：顶部栏和旧卡一起淡出（旧内容还在，落地前不会先换成新视频的 UP/统计） */
+  private hideShortTopForSwitch(): void {
+    animateTo({ duration: 200, curve: Curve.EaseOut }, (): void => {
+      this.shortTopIn = 0;
+    });
+  }
+
+  /** 横屏卡外信息不随卡片滑出屏幕：松手时先淡出信息，顶部栏留到落地再淡 */
+  private hideShortInfoOnlyForSwitch(): void {
+    animateTo({ duration: 180, curve: Curve.EaseOut }, (): void => {
+      this.shortInfoIn = 0;
+    });
+  }
+
+  /** 落地：旧卡已滑出屏幕，直接隐藏旧信息/顶部栏（顶部栏在松手时已淡出），不要和随后的新信息淡入抢动画 */
+  private hideShortMetaForSwitch(): void {
+    this.shortInfoIn = 0;
+    this.shortTopIn = 0;
+  }
+
+  /** 新条详情（含简介）已就绪：标题/简介 + 顶部栏淡入上浮；旧切条的回调直接丢弃 */
+  private revealShortMeta(gen: number): void {
+    if (gen !== this.shortGen || !this.isShortVideo()) return;
+    animateTo({ duration: 320, curve: Curve.EaseOut }, (): void => {
+      this.shortInfoIn = 1;
+      this.shortTopIn = 1;
+    });
   }
 
   /** 手势松手：越过阈值就滑出并换源，否则回弹 */
@@ -4912,7 +5403,10 @@ struct VideoPlayerPage {
     // 动画结束时下一条刚好落到卡位（此前用卡片高度，横向视频会只滑一半再跳）。
     const slot: number = this.shortCardY() + this.shortCardH();
     const y: number = this.shortDragY;
-    if (Math.abs(y) < slot * 0.18) {
+    const dist: number = Math.abs(y);
+    // 快速轻甩：位移很短但速度够快也切条；慢拖仍需达到距离阈值
+    const fastFlick: boolean = Math.abs(this.shortDragVelocityY) >= 650 && dist >= this.ch * 0.03;
+    if (dist < this.shortSwitchThreshold() && !fastFlick) {
       this.settleShortDrag(0);
       return;
     }
@@ -4929,49 +5423,51 @@ struct VideoPlayerPage {
       this.settleShortDrag(0);
       return;
     }
-    const targetItem: ShortVideoFeedItem | undefined = this.shortItems[target];
-    // 手指抬起：预览回到首帧，落地时与主播放器的 0 秒对齐，避免回跳
-    this.pauseShortPreview();
+    // ⭐ 切条视觉：新视频先全黑，主播放器真正出首帧后再从黑色淡入正常播放。
+    //    不再等预览首帧、不用封面兜底：预览慢时不会卡住/回弹，也不会闪旧帧或海报。
+    this.shortBlackSwitch_ = true;
+    this.shortBlackFadeGen_++;
+    this.shortBlackOpacity = 1;
+    // 横屏的标题/简介在卡外，不会随卡滑出屏幕：松手时先淡出；竖屏卡内信息跟卡滑到落地
+    if (this.shortInfoOutside()) this.hideShortInfoOnlyForSwitch();
+    // 顶部栏跟着旧卡一起淡出；落地时已经隐藏，不会在换 index 的瞬间先闪出新 UP/统计
+    this.hideShortTopForSwitch();
+    // 旧主视频保持冻结，落地后由 loadShortItem release；不需要恢复播放
+    this.shortMainPausedForDrag_ = false;
+    // 预览播放器这次不用，直接收起，黑色遮罩负责过渡（预加载转播站不受影响）
+    this.releaseShortPreview();
+    // 背景先不动：只记住目标封面，等新视频首帧出来后再与旧背景交叉淡入
+    const nextItem: ShortVideoFeedItem | undefined = this.shortItems[target];
+    if (nextItem !== undefined && nextItem.cover.length > 0) {
+      this.shortBgNext = nextItem.cover;
+    }
+    this.shortSlideCover = '';
+    this.shortSlideCoverOpacity = 1;
+    this.shortSlideAspect = 0;
+    this.shortSettling = true;
     this.shortSlideGen++;
     const slideGen: number = this.shortSlideGen;
-    // 过渡开始：先让旧视频继续露出 80ms（出卡尚未走远，不能立刻换成封面），
-    // 80ms 后再盖封面 + 换源；此时卡片已滑出大半，看不到"闪封面"。
-    this.shortSlideCover = this.vi.cover;
-    this.shortSlideCoverOpacity = 0;
-    this.shortSettling = true;
-    const targetAspect: number = targetItem !== undefined && targetItem.aspect !== undefined && targetItem.aspect > 0
-      ? targetItem.aspect : this.shortVideoAspect();
     animateTo({ duration: 250, curve: Curve.EaseOut }, (): void => {
       this.shortDragY = -dir * slot;
     });
     setTimeout((): void => {
       if (slideGen !== this.shortSlideGen) return;
-      // 视频层按目标画幅提前改几何（藏在封面下），落地时不再二次缩放
-      this.shortSlideAspect = targetAspect;
-      this.shortSlideCoverOpacity = 1;
-      this.loadShortItem(target, true);
-    }, 80);
-    setTimeout((): void => {
-      if (slideGen !== this.shortSlideGen) return;
+      // 落地：等滑出动画彻底走完（320ms > 250ms）再换 index，旧卡不会提前消失。
+      // 旧标题/顶部栏这时才淡出；新条信息保持隐藏，等详情回来后一起淡入。
+      this.hideShortMetaForSwitch();
       this.shortDragY = 0;
       this.shortSettling = false;
       this.shortIndex = target;
-      this.shortSlideCover = '';
-      this.shortSlideAspect = 0;
-      this.shortSlideCoverOpacity = 1;
-      // 主播放器已到卡位，释放首帧预览的第二路播放器
+      this.shortSwitching = true;
+      this.shortCover = '';
+      this.shortCoverFadeGen++;
+      this.shortCoverFade = 1;
+      this.play = true;
+      this.shortMainSurfaceHidden = true;
+      this.shortMainFrameReady_ = false;
       this.releaseShortPreview();
-      // 播放器还没准备好 → 用目标条封面兜住（prepared 后淡出）
-      if (this.ld) {
-        const it: ShortVideoFeedItem | undefined = this.shortItems[target];
-        if (it) {
-          this.shortSwitching = true;
-          this.shortCover = it.cover;
-          this.shortCoverFadeGen++;
-          this.shortCoverFade = 1;
-        }
-      }
-    }, 265);
+      this.loadShortItem(target, true);
+    }, 320);
   }
 
   /** 评论区：开灯 + 切到评论面板 + 首次加载评论 */
@@ -5999,20 +6495,10 @@ struct VideoPlayerPage {
           }
           break;
         case 'prepared':
-          // ⭐ 短视频换源：新视频已就绪 → 封面淡出，露出首帧（避免硬切造成的"封面闪一下"）
+          // ⭐ 短视频换源：普通封面在 prepared 后淡出；黑场切条必须等 startRenderFrame
+          //   （prepared 只代表解码器就绪，SURFACE 上还没有新帧，提前淡黑会露出空白/旧帧）
           this.ld = false;
-          if (this.shortSwitching) {
-            const fadeGen: number = this.shortCoverFadeGen;
-            animateTo({ duration: 160, curve: Curve.EaseOut }, (): void => {
-              this.shortCoverFade = 0;
-            });
-            setTimeout((): void => {
-              if (fadeGen !== this.shortCoverFadeGen) return;
-              this.shortSwitching = false;
-              this.shortCover = '';
-              this.shortCoverFade = 1;
-            }, 180);
-          }
+          if (!this.shortBlackSwitch_) this.fadeShortCover();
           this.dur = (this.av?.duration || 0) / 1000;
           // ⭐ 进度调节缩略图：起播后延迟预取列表（失败/无缩略图的视频静默降级）
           this.prefetchVideoShot_();
@@ -6178,8 +6664,29 @@ struct VideoPlayerPage {
       }
     });
     // ⭐ 注册startRenderFrame回调，用于检测视频第一帧渲染完成
+    const framePlayer = this.av;
     this.av.on('startRenderFrame', () => {
+      // 旧播放器 release 后的延迟回调不能驱动新背景/揭幕
+      if (this.av !== framePlayer) return;
       logInfo(`[VideoPlayer] video startRenderFrame - 第一帧已渲染`);
+      this.shortMainFrameReady_ = true;
+      // ⭐ 新视频真正出帧后，旧背景才开始 500ms 交叉淡入到新背景
+      this.startShortBgCrossfade();
+      if (this.shortPreviewHold) {
+        // 主播放器出帧后再多压 60ms，等 surface 真正换上新帧，再恢复主 surface + 释放预览
+        setTimeout((): void => {
+          if (this.shortPreviewHold && this.shortMainFrameReady_) {
+            this.shortMainSurfaceHidden = false;
+            this.finishShortPreviewHold();
+          }
+        }, 60);
+      } else {
+        // 兜底封面可能在 prepared 之后才挂上，这里补一次淡出
+        this.fadeShortCover();
+        setTimeout((): void => {
+          if (this.shortMainFrameReady_) this.shortMainSurfaceHidden = false;
+        }, 30);
+      }
       if (this.startRenderFrameResolve_) {
         this.startRenderFrameResolve_();
         this.startRenderFrameResolve_ = null;
@@ -9617,8 +10124,19 @@ struct VideoPlayerPage {
   shortNeighbor(dir: number) {
     if (this.shortNeighborItem(dir) !== undefined) {
       Stack({ alignContent: Alignment.BottomStart }) {
-        // 下一条的首帧预览已就绪且正在上滑 → 不画海报，露出下层第二路 SURFACE 的真实画面
-        if (!(dir === 1 && this.shortPreviewReady && this.shortDragY < 0)) {
+        // 黑场渐入：拖动一开始卡片先透明（只透出背景模糊），180ms 内渐到纯黑；
+        // 全程不画下一条封面/首帧/标题，避免任何“错误画面”闪一下。
+        if (this.shortBlackSwitch_) {
+          Column()
+            .width('100%').height('100%')
+            .backgroundColor(Color.Black)
+            .opacity(this.shortBlackOpacity)
+            .hitTestBehavior(HitTestMode.None)
+        }
+        // 黑场切条时新卡整卡纯黑（只保留标题文字），等落地后主播放器首帧再淡入；
+        // 普通拖动仍按原逻辑：预览就绪且越过阈值露真实画面，否则露海报。
+        if (!this.shortBlackSwitch_
+          && !(dir === 1 && this.shortPreviewMatchesNext() && this.shortDragY < -this.shortSwitchThreshold())) {
           if (this.shortNeighborCover(dir).length > 0) {
             Image(this.shortNeighborCover(dir))
               .width('100%').height('100%')
@@ -9627,40 +10145,42 @@ struct VideoPlayerPage {
             Column().width('100%').height('100%').backgroundColor('#111318')
           }
         }
-        if (!this.shortTextHidden) {
-          Column() {
-            Text(this.shortNeighborTitle(dir))
-              .fontSize(15).fontWeight(FontWeight.Bold).fontColor(Color.White)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-              .textShadow({ radius: 9, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
-            if (this.shortNeighborOwner(dir).length > 0) {
-              Text(this.shortNeighborOwner(dir))
-                .fontSize(11).fontColor('rgba(255,255,255,0.86)')
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%').margin({ top: 4 })
-                .textShadow({ radius: 7, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
-            }
-            if (this.shortNeighborMeta(dir).length > 0) {
-              Text(this.shortNeighborMeta(dir))
-                .fontSize(9).fontColor('rgba(255,255,255,0.68)')
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%').margin({ top: 3 })
-                .textShadow({ radius: 7, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
-            }
+        Column() {
+          Text(this.shortNeighborTitle(dir))
+            .fontSize(15).fontWeight(FontWeight.Bold).fontColor(Color.White)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textShadow({ radius: 9, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
+          if (this.shortNeighborOwner(dir).length > 0) {
+            Text(this.shortNeighborOwner(dir))
+              .fontSize(11).fontColor('rgba(255,255,255,0.86)')
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%').margin({ top: 4 })
+              .textShadow({ radius: 7, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
           }
-          .width('100%')
-          .padding({ left: 16, right: 16, bottom: 20 })
-          .alignItems(HorizontalAlign.Start)
+          if (this.shortNeighborMeta(dir).length > 0) {
+            Text(this.shortNeighborMeta(dir))
+              .fontSize(9).fontColor('rgba(255,255,255,0.68)')
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%').margin({ top: 3 })
+              .textShadow({ radius: 7, color: 'rgba(0,0,0,0.85)', offsetX: 0, offsetY: 1 })
+          }
         }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 20 })
+        .alignItems(HorizontalAlign.Start)
+        // 黑场切条期间邻居卡只露纯黑，标题/简介等落地且详情就绪后由当前卡统一淡入
+        .opacity(this.shortTextAnim * (this.shortBlackSwitch_ ? 0 : 1))
+        .translate({ y: (1 - this.shortTextAnim) * 10 })
       }
       .width(this.shortCardW()).height(this.shortNeighborH(dir))
       .position({ x: this.shortCardX(), y: this.shortNeighborY(dir) })
       .translate({ y: dir * (this.shortCardY() + this.shortCardH()) + this.shortDragY })
       .borderRadius(24)
       .clip(true)
-      .backgroundColor(dir === 1 && this.shortPreviewReady && this.shortDragY < 0 ? Color.Transparent : '#000000')
+      .backgroundColor(this.shortBlackSwitch_ ? Color.Transparent
+        : (dir === 1 && this.shortPreviewMatchesNext() && this.shortDragY < -this.shortSwitchThreshold() ? Color.Transparent : '#000000'))
       // 静止时只显示当前卡；上下滑时才把上/下一条露出来（避免卡底与底栏之间露出下一条的边）
       .opacity(this.shortDragY === 0 ? 0 : 1)
       .hitTestBehavior(HitTestMode.None)
@@ -9671,6 +10191,15 @@ struct VideoPlayerPage {
   @Builder
   shortCardLayer() {
     Stack() {
+      // ⭐ 黑场切条：新视频先纯黑盖住 video surface，等主播放器 startRenderFrame 后再淡出。
+      //    透明层不能做过渡（SURFACE 是原生层），必须用不透明黑色遮罩承接换源瞬间。
+      if (this.shortSwitching) {
+        Column()
+          .width('100%').height('100%')
+          .backgroundColor(Color.Black)
+          .opacity(this.shortCoverFade)
+          .hitTestBehavior(HitTestMode.None)
+      }
       // 仅「真正换源」期间用封面承接（XComponent 是原生 SURFACE，换源时会短暂无帧）。
       // ⚠️ 拖动切换期间**不再**用封面：视频本体留在卡位继续播放，只有卡片 UI 跟着手指走。
       if (this.shortSwitching && this.shortCover.length > 0) {
@@ -9688,12 +10217,15 @@ struct VideoPlayerPage {
           .opacity(this.shortSlideCoverOpacity)
           .hitTestBehavior(HitTestMode.None)
       }
-      if (!this.shortTextHidden && !this.shortSettling) {
+      // 竖屏/方卡：信息叠在卡内底部；横屏且卡下留白足够时改到卡外（见 buildShortVideoChrome）
+      if (!this.shortInfoOutside()) {
         Stack({ alignContent: Alignment.BottomStart }) {
           this.shortCardInfo()
         }
         .width('100%').height('100%')
         .hitTestBehavior(HitTestMode.None)
+        .opacity(this.shortTextAnim * this.shortInfoIn)
+        .translate({ y: (1 - this.shortTextAnim) * 14 + (1 - this.shortInfoIn) * 12 })
       }
 
       if (!this.play && !this.shortSettling) {
@@ -9724,20 +10256,244 @@ struct VideoPlayerPage {
     })
     .gesture(
       PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+        .onActionStart((): void => {
+          this.shortDragVelocityY = 0;
+          this.beginShortBlackFade();
+        })
         .onActionUpdate((event: GestureEvent): void => {
           if (this.shortSettling) return;
           this.shortDragY = event.offsetY;
-          if (event.offsetY < -8) this.startShortPreviewPlayback();
-          else if (event.offsetY >= 0) this.pauseShortPreview();
+          if (event.offsetY !== 0) this.beginShortBlackFade();
+          if (event.offsetY < 0) this.pauseShortMainForDrag();
+          // 滑动中只显示首帧，不提前播放；落地后主播放器从 0 起播
+          if (event.offsetY >= 0) this.pauseShortPreview();
         })
-        .onActionEnd((): void => {
-          logInfo(`[ShortVideo] 拖动结束 dragY=${this.shortDragY.toFixed(1)}`);
+        .onActionEnd((event: GestureEvent): void => {
+          this.shortDragVelocityY = event.velocityY;
+          logInfo(`[ShortVideo] 拖动结束 dragY=${this.shortDragY.toFixed(1)} vy=${event.velocityY.toFixed(0)}`);
           this.finishShortDrag();
         })
         .onActionCancel((): void => {
           this.settleShortDrag(0);
         })
     )
+  }
+
+  @Builder
+  shortRatioCard(mode: string, title: string, hint: string) {
+    Column() {
+      Row() {
+        Text(title)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.shortVideoRatio === mode ? this.shortSheetAccent() : this.shortSheetTextColor())
+        Blank()
+        if (this.shortVideoRatio === mode) {
+          Image($r('app.media.checkmark_circle_fill'))
+            .width(16).height(16)
+            .fillColor(this.shortSheetAccent())
+        }
+      }
+      .width('100%')
+      Text(hint)
+        .fontSize(9)
+        .fontColor(this.shortSheetHintColor())
+        .margin({ top: 4 })
+        .maxLines(2)
+    }
+    .layoutWeight(1)
+    .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+    .borderRadius(14)
+    .backgroundColor(this.shortVideoRatio === mode ? this.shortSheetSelectedBg() : this.shortSheetCardBg())
+    .border({
+      width: 1,
+      color: this.shortVideoRatio === mode ? this.shortSheetAccent() : this.shortSheetCardBorder()
+    })
+    .onClick(() => { this.setShortVideoRatio(mode); })
+  }
+
+  @Builder
+  shortScopeRow(scope: string, title: string, hint: string) {
+    Row() {
+      Stack() {
+        if (this.shortScopeEnabled(scope)) {
+          Image($r('app.media.checkmark_circle_fill'))
+            .width(18).height(18)
+            .fillColor(this.shortSheetAccent())
+        }
+      }
+      .width(20).height(20)
+      Column() {
+        Text(title)
+          .fontSize(13)
+          .fontColor(this.shortSheetTextColor())
+          .fontWeight(FontWeight.Medium)
+        Text(hint)
+          .fontSize(9)
+          .fontColor(this.shortSheetHintColor())
+          .margin({ top: 3 })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      .margin({ left: 10 })
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+    .borderRadius(14)
+    .backgroundColor(this.shortSheetCardBg())
+    .border({
+      width: 1,
+      color: this.shortScopeEnabled(scope) ? this.shortSheetAccent() : this.shortSheetCardBorder()
+    })
+    .onClick(() => { this.toggleShortHideScope(scope); })
+  }
+
+  /** 短视频设置弹层内容：竖屏比例 + 左下角按钮隐藏范围（多选） */
+  @Builder
+  shortSettingsSheetContent() {
+    Column() {
+      Row() {
+        Text('短视频设置')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.shortSheetTextColor())
+        Blank()
+        Text('完成')
+          .fontSize(14)
+          .fontColor(this.shortSheetAccent())
+          .onClick(() => { this.shortSettingsSheetShow = false; })
+      }
+      .width('100%')
+      .padding({ top: 6, bottom: 12 })
+
+      Text('竖屏视频比例')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.shortSheetTextColor())
+        .width('100%')
+      Text('只作用于竖屏视频；横屏保持完整显示 + 模糊背景')
+        .fontSize(9.5)
+        .fontColor(this.shortSheetHintColor())
+        .width('100%')
+        .margin({ top: 3 })
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          this.shortRatioCard('free', '自由', '原比例 · 不裁')
+          this.shortRatioCard('height', '等高', '高度铺满 · 可能裁两侧')
+        }
+        .width('100%')
+        Row({ space: 8 }) {
+          this.shortRatioCard('width', '等宽', '宽度铺满 · 可能裁上下')
+          this.shortRatioCard('stretch', '拉伸', '铺满 · 比例可能变形')
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .margin({ top: 10 })
+
+      Text('左下角按钮隐藏范围')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.shortSheetTextColor())
+        .width('100%')
+        .margin({ top: 16 })
+      Text('可多选；左侧圆钮始终显示，用于恢复')
+        .fontSize(9.5)
+        .fontColor(this.shortSheetHintColor())
+        .width('100%')
+        .margin({ top: 3 })
+      Column({ space: 7 }) {
+        this.shortScopeRow('top', '顶部栏', 'UP 胶囊 / 关注 / 右侧互动胶囊')
+        this.shortScopeRow('bottom', '底部栏', '底部胶囊 + 右侧设置按钮')
+        this.shortScopeRow('text', '标题简介', '标题、简介、标签和播放数据')
+      }
+      .width('100%')
+      .margin({ top: 10 })
+
+      Text('背景')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.shortSheetTextColor())
+        .width('100%')
+        .margin({ top: 16 })
+      Text('磨砂模糊度与明暗；明暗拉到 100% = 关闭背景（纯黑）')
+        .fontSize(9.5)
+        .fontColor(this.shortSheetHintColor())
+        .width('100%')
+        .margin({ top: 3 })
+      Column({ space: 14 }) {
+        Column() {
+          Row() {
+            Text('模糊度')
+              .fontSize(12)
+              .fontColor(this.shortSheetTextColor())
+            Blank()
+            Text(`${Math.round(this.shortBgBlur)}%`)
+              .fontSize(11)
+              .fontColor(this.shortSheetAccent())
+          }
+          .width('100%')
+
+          Slider({ value: this.shortBgBlur, min: 0, max: 100, step: 5, style: SliderStyle.InSet })
+            .width('100%')
+            .trackColor(this.shortSheetCardBorder())
+            .selectedColor(this.shortSheetAccent())
+            .blockColor(this.shortSheetAccent())
+            .onChange((value: number, mode: SliderChangeMode) => {
+              this.shortBgBlur = Math.round(value);
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                this.saveShortVideoPref('shortBgBlur', String(this.shortBgBlur));
+              }
+            })
+        }
+        .width('100%')
+
+        Column() {
+          Row() {
+            Text('明暗')
+              .fontSize(12)
+              .fontColor(this.shortSheetTextColor())
+            Blank()
+            Text(`${Math.round(this.shortBgDim)}%`)
+              .fontSize(11)
+              .fontColor(this.shortSheetAccent())
+          }
+          .width('100%')
+
+          Slider({ value: this.shortBgDim, min: 0, max: 100, step: 5, style: SliderStyle.InSet })
+            .width('100%')
+            .trackColor(this.shortSheetCardBorder())
+            .selectedColor(this.shortSheetAccent())
+            .blockColor(this.shortSheetAccent())
+            .onChange((value: number, mode: SliderChangeMode) => {
+              const v: number = Math.round(value);
+              this.shortBgDim = v;
+              if (v >= 100) {
+                // 100% = 关闭背景：停止正在进行的交叉淡入，直接纯黑
+                this.shortBgGen_++;
+                this.shortBgPending_ = 0;
+                this.shortBgBusy_ = false;
+                this.shortBgNext = '';
+                this.shortBgFade = 0;
+                this.shortBgIncoming = -1;
+              }
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                this.saveShortVideoPref('shortBgDim', String(this.shortBgDim));
+              }
+            })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .backgroundColor(this.shortSheetCardBg())
+      .borderRadius(14)
+      .border({ width: 1, color: this.shortSheetCardBorder() })
+      .margin({ top: 10 })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: 18 })
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -9750,14 +10506,21 @@ struct VideoPlayerPage {
         .backgroundColor('#01000000')
         .gesture(
           PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+            .onActionStart((): void => {
+              this.shortDragVelocityY = 0;
+              this.beginShortBlackFade();
+            })
             .onActionUpdate((event: GestureEvent): void => {
               if (this.shortSettling) return;
               this.shortDragY = event.offsetY;
-              if (event.offsetY < -8) this.startShortPreviewPlayback();
-              else if (event.offsetY >= 0) this.pauseShortPreview();
+              if (event.offsetY !== 0) this.beginShortBlackFade();
+              if (event.offsetY < 0) this.pauseShortMainForDrag();
+              // 滑动中只显示首帧，不提前播放；落地后主播放器从 0 起播
+              if (event.offsetY >= 0) this.pauseShortPreview();
             })
-            .onActionEnd((): void => {
-              logInfo(`[ShortVideo] 空白区拖动结束 dragY=${this.shortDragY.toFixed(1)}`);
+            .onActionEnd((event: GestureEvent): void => {
+              this.shortDragVelocityY = event.velocityY;
+              logInfo(`[ShortVideo] 空白区拖动结束 dragY=${this.shortDragY.toFixed(1)} vy=${event.velocityY.toFixed(0)}`);
               this.finishShortDrag();
             })
             .onActionCancel((): void => {
@@ -9774,6 +10537,21 @@ struct VideoPlayerPage {
         .width(this.shortCardW()).height(this.shortCardH())
         .position({ x: this.shortCardX(), y: this.shortCardY() })
         .translate({ y: this.shortDragY })
+
+        // 横屏：标题/简介放到卡片下方空白区，跟随当前卡一起拖动，不遮视频画面
+        if (this.shortInfoOutside()) {
+          Column() {
+            this.shortCardInfo()
+          }
+          .width(this.shortCardW())
+          .position({
+            x: this.shortCardX(),
+            y: this.shortCardY() + this.shortCardH() + 12 + this.shortDragY
+          })
+          .opacity(this.shortTextAnim * this.shortInfoIn)
+          .translate({ y: (1 - this.shortTextAnim) * 14 + (1 - this.shortInfoIn) * 12 })
+          .hitTestBehavior(HitTestMode.None)
+        }
 
         this.shortNeighbor(-1)
         this.shortNeighbor(1)
@@ -9793,6 +10571,9 @@ struct VideoPlayerPage {
       }
       .width(this.shortUpW() + 16).height(56)
       .position({ x: 4, y: this.shortTopY() })
+      .opacity((this.shortTopHidden ? 0 : 1) * this.shortTopIn)
+      .translate({ y: (this.shortTopHidden ? -14 : 0) - (1 - this.shortTopIn) * 10 })
+      .hitTestBehavior(this.shortTopHidden ? HitTestMode.None : HitTestMode.Default)
 
       // 关注：独立圆形玻璃按钮，直径 = 左侧胶囊高度 40
       Stack() {
@@ -9805,6 +10586,9 @@ struct VideoPlayerPage {
       }
       .width(56).height(56)
       .position({ x: this.shortFollowX(), y: this.shortTopY() })
+      .opacity((this.shortTopHidden ? 0 : 1) * this.shortTopIn)
+      .translate({ y: (this.shortTopHidden ? -14 : 0) - (1 - this.shortTopIn) * 10 })
+      .hitTestBehavior(this.shortTopHidden ? HitTestMode.None : HitTestMode.Default)
 
       Stack() {
         HdsGlassBar({
@@ -9816,6 +10600,9 @@ struct VideoPlayerPage {
       }
       .width(this.shortStatsW() + 16).height(56)
       .position({ x: this.cw - 4 - (this.shortStatsW() + 16), y: this.shortTopY() })
+      .opacity((this.shortTopHidden ? 0 : 1) * this.shortTopIn)
+      .translate({ y: (this.shortTopHidden ? -14 : 0) - (1 - this.shortTopIn) * 10 })
+      .hitTestBehavior(this.shortTopHidden ? HitTestMode.None : HitTestMode.Default)
 
       Stack() {
         HdsGlassBar({
@@ -9827,19 +10614,22 @@ struct VideoPlayerPage {
       }
       .width(this.shortBottomW() + 16).height(72)
       .position({ x: this.shortBottomX() - 8, y: this.shortBottomY() })
+      .opacity(this.shortBottomHidden ? 0 : 1)
+      .translate({ y: this.shortBottomHidden ? 16 : 0 })
+      .hitTestBehavior(this.shortBottomHidden ? HitTestMode.None : HitTestMode.Default)
 
-      // 底栏左侧的圆形玻璃按钮：展开/收起卡片文字（44 直径，收起时图标翻转 180°）
+      // 底栏左侧圆形玻璃按钮：按设置里的范围隐藏/显示顶部栏、底部栏、标题简介
       Stack() {
         HdsGlassBar({
           barWidth: 44, barHeight: 44, contentPadding: 4,
           hitThrough: false,
-          onButtonClick: (): void => { this.shortTextHidden = !this.shortTextHidden; }
+          onButtonClick: (): void => { this.toggleShortVideoBars(); }
         }) {
           Row() {
             Image($r('app.media.trash_fzankai'))
               .width(22).height(22)
-              .fillColor(this.shortTextHidden ? 'rgba(255,255,255,0.6)' : '#FFFFFF')
-              .rotate({ angle: this.shortTextHidden ? 0 : 180 })
+              .fillColor(this.shortUiHidden ? 'rgba(255,255,255,0.6)' : '#FFFFFF')
+              .rotate({ angle: this.shortUiHidden ? 0 : 180 })
           }
           .width(44).height('100%')
           .justifyContent(FlexAlign.Center)
@@ -9848,6 +10638,40 @@ struct VideoPlayerPage {
       }
       .width(60).height(60)
       .position({ x: this.shortBottomX() - 60, y: this.shortBottomY() + 6 })
+
+      // 底栏右侧圆形玻璃按钮：短视频设置；与左侧文字按钮左右对称
+      Stack() {
+        HdsGlassBar({
+          barWidth: 44, barHeight: 44, contentPadding: 4,
+          hitThrough: false,
+          onButtonClick: (): void => { this.shortSettingsSheetShow = true; }
+        }) {
+          Row() {
+            Image($r('app.media.ic_short_settings'))
+              .width(22).height(22)
+              .fillColor('#FFFFFF')
+          }
+          .width(44).height('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+        }
+      }
+      .width(60).height(60)
+      .position({ x: this.shortBottomX() + this.shortBottomW(), y: this.shortBottomY() + 6 })
+      .opacity(this.shortBottomHidden ? 0 : 1)
+      .translate({ y: this.shortBottomHidden ? 16 : 0 })
+      .hitTestBehavior(this.shortBottomHidden ? HitTestMode.None : HitTestMode.Default)
+
+      // ⭐ 短视频设置弹层：独立挂载点 + 独立状态；材质与「更多」弹窗一致，不影响其他弹窗
+      Column().width(1).height(1).opacity(0).hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.shortSettingsSheetShow, this.shortSettingsSheetContent(), {
+          height: SheetSize.FIT_CONTENT,
+          backgroundColor: Color.Transparent,
+          systemMaterial: MaterialUtil.sheetMaterial(),
+          dragBar: true,
+          showClose: false,
+          onDisappear: () => { this.shortSettingsSheetShow = false; }
+        })
     }
     .width('100%').height('100%')
   }
@@ -9863,7 +10687,7 @@ struct VideoPlayerPage {
       XComponent({ id: 'video_preview_xc', type: XComponentType.SURFACE, controller: this.xcPreview })
         .onLoad(this.onXCPreview)
         .width(this.shortCardW())
-        .height(this.shortNeighborH(1))
+        .height(this.shortPreviewHold ? this.shortCardH() : this.shortNeighborH(1))
         // ⭐ 预览 SURFACE 永不响应触摸：这层常驻挂载（opacity 0 保 surface 可 onLoad），
         //    且宽=全屏宽、高≈屏高、z 序在主播放层之上 —— 若不显式 None，它会以"最顶层的
         //    原生响应节点"身份截走视频区所有点击（onVT 不触发 → 点击无反应）。
@@ -9873,12 +10697,21 @@ struct VideoPlayerPage {
         .clip(true)
         .backgroundColor(Color.Black)
     }
-    .width(this.shortCardW()).height(this.shortNeighborH(1))
+    .width(this.shortCardW())
+    .height(this.shortPreviewHold ? this.shortCardH() : this.shortNeighborH(1))
     // 静止时放在屏内（opacity 0）：SURFACE 只有在可见区域才会 onLoad；
-    // 上滑时再移到邻居卡的位置并跟手平移。
-    .position({ x: this.shortCardX(), y: this.shortDragY < 0 ? this.shortNeighborY(1) : 0 })
-    .translate({ y: this.shortDragY < 0 ? ((this.shortCardY() + this.shortCardH()) + this.shortDragY) : 0 })
-    .opacity(this.isShortVideo() && this.shortPreviewReady && this.shortDragY < 0 ? 1 : 0)
+    // 上滑时移到邻居卡位置跟手平移；落地后压在当前卡位，等主播放器出首帧再释放。
+    .position({
+      x: this.shortCardX(),
+      y: this.shortPreviewHold ? this.shortCardY() : (this.shortDragY < 0 ? this.shortNeighborY(1) : 0)
+    })
+    .translate({
+      y: this.shortPreviewHold ? 0
+        : (this.shortDragY < 0 ? ((this.shortCardY() + this.shortCardH()) + this.shortDragY) : 0)
+    })
+    .opacity(this.isShortVideo() && !this.shortBlackSwitch_
+      && (this.shortPreviewHold
+        || (this.shortPreviewMatchesNext() && this.shortDragY < -this.shortSwitchThreshold())) ? 1 : 0)
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -9909,6 +10742,8 @@ struct VideoPlayerPage {
         .shadow(this.isShortVideo()
           ? { radius: 24, color: 'rgba(0,0,0,0.55)', offsetY: 14 }
           : { radius: 0, color: Color.Transparent, offsetY: 0 })
+        // 换源瞬间隐藏主 surface，避免旧 surface 复位时闪回首帧（预览/封面在它上面承接）
+        .opacity(this.shortMainSurfaceHidden ? 0 : 1)
 
       // ⭐ 封面占位（视频未就绪时显示，与视频区域同尺寸，16:9 不裁切）
       if (!this.contentVisible && this.vi.cover) {
@@ -12064,29 +12899,50 @@ struct VideoPlayerPage {
           .backgroundColor(`rgba(0,0,0,${this.loBgDim})`)
           .opacity(this.isLightsOff && !this.lightsOffHideOnly && !this.isShortVideo() ? 1 : 0)
       }
-      // ⭐ 关灯短视频背景：双封面交叉淡入（上层新封面 opacity 0→1），切换时不再硬跳
-      if (this.isShortVideo() && (this.shortBgPrev.length > 0 || this.shortBgCur.length > 0)) {
+      // ⭐ 关灯短视频背景：两层常驻图层交替交叉淡入。可见层图源永远不动，
+      //    新封面只装进当前不可见的图层，等 onComplete 解码完再开始淡入。
+      if (this.isShortVideo() && this.shortBgDim < 100
+        && (this.shortBgA.length > 0 || this.shortBgB.length > 0)) {
         Stack() {
-          if (this.shortBgPrev.length > 0) {
-            Image(this.shortBgPrev)
+          // 不透明垫底：当前旧背景。交叉淡入期间两层都半透明时，由它保证不透黑
+          if (this.shortBgBack.length > 0) {
+            Image(this.shortBgBack)
               .width('100%').height('100%')
               .objectFit(ImageFit.Cover)
-              .blur(this.loBgBlur)
               .scale({ x: this.loBgScale, y: this.loBgScale })
+              .zIndex(0)
           }
-          if (this.shortBgCur.length > 0) {
-            Image(this.shortBgCur)
+          if (this.shortBgA.length > 0) {
+            Image(this.shortBgA)
               .width('100%').height('100%')
               .objectFit(ImageFit.Cover)
-              .blur(this.loBgBlur)
               .scale({ x: this.loBgScale, y: this.loBgScale })
-              .opacity(this.shortBgFade)
+              .opacity(this.shortBgAOpacity())
+              .zIndex(this.shortBgIncoming === 0 ? 2 : 1)
+              .onComplete((): void => { this.onShortBgImageLoaded(); })
           }
+          if (this.shortBgB.length > 0) {
+            Image(this.shortBgB)
+              .width('100%').height('100%')
+              .objectFit(ImageFit.Cover)
+              .scale({ x: this.loBgScale, y: this.loBgScale })
+              .opacity(this.shortBgBOpacity())
+              .zIndex(this.shortBgIncoming === 1 ? 2 : 1)
+              .onComplete((): void => { this.onShortBgImageLoaded(); })
+          }
+          // 背景磨砂：滑块控制 backdropBlur 半径 + 压暗透明度
           Column()
             .width('100%').height('100%')
-            .backgroundColor(`rgba(0,0,0,${this.loBgDim})`)
+            .backdropBlur(this.shortBgBlurRadius())
+            .backgroundColor(`rgba(0,0,0,${this.shortBgDimOpacity()})`)
+            .zIndex(3)
         }
         .width('100%').height('100%')
+        .backgroundColor(Color.Black)
+      }
+      // 明暗 100% = 关闭背景（纯黑，不加载/不切换背景）
+      if (this.isShortVideo() && this.shortBgDim >= 100) {
+        Column().width('100%').height('100%').backgroundColor(Color.Black)
       }
       // 背景图（模糊/壁纸/纯色）
       if (this.videoBgMode === 'wallpaper' && !(this.isLightsOff && !this.lightsOffHideOnly)) {

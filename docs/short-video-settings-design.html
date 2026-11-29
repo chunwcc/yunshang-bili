@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>短视频设置 · 交互设计稿</title>
+<style>
+  :root{
+    --bg:#07070b;
+    --panel:#111117;
+    --line:rgba(255,255,255,.10);
+    --muted:#8e8e99;
+    --accent:#b7e33a;
+    --accent-dim:rgba(183,227,58,.18);
+    --glass:rgba(28,28,34,.72);
+    --glass-strong:rgba(20,20,26,.94);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:
+      radial-gradient(900px 600px at 10% -10%, rgba(120,90,255,.15), transparent 60%),
+      radial-gradient(900px 600px at 90% 0%, rgba(0,200,255,.10), transparent 60%),
+      var(--bg);
+    color:#fff;
+    font-family:"Segoe UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1280px;margin:0 auto;padding:44px 28px 70px}
+  header{padding:6px 0 22px}
+  .eyebrow{font-size:11px;letter-spacing:.32em;color:var(--accent);font-weight:600}
+  h1{font-size:29px;line-height:1.2;margin:10px 0;font-weight:650;letter-spacing:-.01em}
+  .lead{max-width:820px;color:#b7b7c2;font-size:14px;line-height:1.8;margin:0}
+  .layout{display:flex;gap:34px;align-items:flex-start;margin-top:26px}
+  @media (max-width:1000px){.layout{flex-direction:column;align-items:center}}
+  .phone-wrap{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:12px}
+  .phone-caption{font-size:12px;color:#777783}
+  .phone{
+    width:390px;height:780px;border-radius:44px;position:relative;
+    background:#000;border:9px solid #1a1a20;
+    box-shadow:0 40px 90px rgba(0,0,0,.55), inset 0 0 0 1px rgba(255,255,255,.05);
+    overflow:hidden;
+  }
+  .stage{position:absolute;inset:0;overflow:hidden;border-radius:35px;background:#0b0b10}
+  .bg-blur{
+    position:absolute;inset:-12%;
+    background:
+      radial-gradient(60% 50% at 20% 15%, rgba(255,70,90,.55), transparent 60%),
+      radial-gradient(55% 45% at 80% 25%, rgba(255,180,60,.45), transparent 60%),
+      radial-gradient(60% 55% at 50% 90%, rgba(90,40,160,.55), transparent 65%),
+      linear-gradient(160deg,#2a0f18,#101018 60%,#0a0a0e);
+    filter:blur(26px) saturate(1.1);
+    transform:scale(1.08);
+  }
+  .bg-dim{position:absolute;inset:0;background:rgba(0,0,0,.52)}
+  .poster{
+    position:absolute;overflow:hidden;border-radius:0;background:#120c12;
+    transition:width .28s cubic-bezier(.22,.8,.22,1),height .28s cubic-bezier(.22,.8,.22,1),
+               left .28s cubic-bezier(.22,.8,.22,1),top .28s cubic-bezier(.22,.8,.22,1);
+    will-change:width,height,left,top;
+  }
+  .poster svg{display:block;width:100%;height:100%}
+  .poster::after{
+    content:"";position:absolute;inset:0;pointer-events:none;
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.12), inset 0 -120px 90px -60px rgba(0,0,0,.65);
+  }
+  .ui{position:absolute;inset:0;pointer-events:none}
+  .ui *{pointer-events:auto}
+  .top-row{position:absolute;top:52px;left:14px;right:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;transition:opacity .26s ease,transform .26s ease}
+  .up-pill,.stat-pill{
+    display:flex;align-items:center;gap:8px;height:38px;padding:0 10px;border-radius:19px;
+    background:var(--glass);border:1px solid rgba(255,255,255,.10);
+    backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+    box-shadow:0 10px 30px rgba(0,0,0,.25);
+  }
+  .avatar{width:24px;height:24px;border-radius:50%;background:linear-gradient(140deg,#ff6a6a,#a13cff);display:grid;place-items:center;font-size:10px;font-weight:700;color:#fff}
+  .up-name{font-size:11px;font-weight:600;white-space:nowrap}
+  .follow{width:22px;height:22px;border-radius:50%;background:var(--accent);display:grid;place-items:center;color:#101010;font-size:12px;font-weight:800}
+  .stat-pill{gap:12px;font-size:10px;color:rgba(255,255,255,.9)}
+  .stat-pill b{font-weight:600}
+  .stat-item{display:flex;align-items:center;gap:4px;white-space:nowrap}
+  .stat-item svg{width:13px;height:13px;fill:rgba(255,255,255,.92)}
+  .text-block{
+    position:absolute;left:18px;right:18px;bottom:104px;
+    transition:opacity .26s ease,transform .26s ease;
+    text-shadow:0 2px 10px rgba(0,0,0,.7);
+  }
+  .title{font-size:17px;font-weight:700;line-height:1.35;margin-bottom:7px}
+  .desc{font-size:11px;line-height:1.6;color:rgba(255,255,255,.86);max-height:36px;overflow:hidden}
+  .tags{display:flex;gap:10px;margin:8px 0 6px;font-size:9.5px;color:rgba(255,255,255,.92)}
+  .meta{font-size:9.5px;color:rgba(255,255,255,.66)}
+  .bottom-bar{
+    position:absolute;left:12px;right:12px;bottom:22px;display:flex;align-items:center;gap:8px;
+  }
+  .circle{
+    flex:0 0 44px;width:44px;height:44px;border-radius:50%;
+    background:var(--glass);border:1px solid rgba(255,255,255,.12);
+    backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+    display:grid;place-items:center;padding:0;cursor:pointer;color:#fff;
+    box-shadow:0 10px 28px rgba(0,0,0,.3);
+    transition:background .2s ease,transform .15s ease,opacity .2s ease;
+  }
+  .circle:active{transform:scale(.93)}
+  .circle svg{width:20px;height:20px;fill:currentColor}
+  #leftToggle .chev{transition:transform .26s cubic-bezier(.22,.8,.22,1),opacity .26s ease}
+  #leftToggle.is-off{color:rgba(255,255,255,.55)}
+  #leftToggle.is-off .chev{transform:rotate(180deg)}
+  #gear{flex:0 0 44px}
+  .capsule{
+    flex:1;height:56px;border-radius:28px;background:rgba(24,24,30,.74);
+    border:1px solid rgba(255,255,255,.10);
+    backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);
+    display:flex;align-items:center;justify-content:space-around;gap:2px;padding:0 6px;
+    box-shadow:0 14px 36px rgba(0,0,0,.35);
+    transition:opacity .26s ease,transform .26s ease;
+  }
+  .capsule button{
+    width:38px;height:38px;border-radius:50%;border:0;background:transparent;color:#fff;
+    display:grid;place-items:center;cursor:pointer;
+  }
+  .capsule button:active{background:rgba(255,255,255,.10)}
+  .capsule svg{width:19px;height:19px;fill:currentColor}
+  .send{
+    width:104px;height:36px;border-radius:18px;border:1px solid rgba(255,255,255,.45);
+    background:rgba(120,120,130,.5);color:#fff;font-size:11px;font-weight:700;
+    display:flex;align-items:center;justify-content:center;gap:5px;cursor:pointer;
+  }
+  .send svg{width:13px;height:13px;fill:#fff}
+  .is-hidden-text .text-block{opacity:0;transform:translateY(14px);pointer-events:none}
+  .is-hidden-top .top-row{opacity:0;transform:translateY(-14px);pointer-events:none}
+  .is-hidden-bottom .capsule,.is-hidden-bottom #gear{
+    opacity:0;transform:translateY(16px);pointer-events:none;
+    transition:opacity .26s ease,transform .26s ease;
+  }
+  .sheet-backdrop{
+    position:absolute;inset:0;background:rgba(0,0,0,.36);opacity:0;pointer-events:none;
+    transition:opacity .26s ease;z-index:8;
+  }
+  .sheet-backdrop.open{opacity:1;pointer-events:auto}
+  .sheet{
+    position:absolute;left:0;right:0;bottom:0;z-index:9;
+    background:var(--glass-strong);border-radius:26px 26px 0 0;
+    border-top:1px solid rgba(255,255,255,.10);
+    box-shadow:0 -24px 70px rgba(0,0,0,.55);
+    transform:translateY(102%);transition:transform .32s cubic-bezier(.22,.8,.22,1);
+    padding:10px 16px 18px;
+    max-height:78%;overflow-y:auto;overscroll-behavior:contain;
+    backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);
+  }
+  .sheet::-webkit-scrollbar{display:none}
+  .sheet.open{transform:translateY(0)}
+  .sheet-handle{width:38px;height:4px;border-radius:2px;background:rgba(255,255,255,.22);margin:0 auto 12px}
+  .sheet-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}
+  .sheet-title{font-size:17px;font-weight:650}
+  .sheet-sub{font-size:10.5px;color:var(--muted);margin-top:3px;line-height:1.5}
+  .done{border:0;background:transparent;color:var(--accent);font-size:13px;font-weight:600;padding:6px 2px;cursor:pointer}
+  .group{margin-top:14px}
+  .group-title{font-size:13px;font-weight:600}
+  .group-desc{font-size:10px;color:var(--muted);margin-top:3px;line-height:1.5}
+  .ratio-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+  .ratio-card{
+    display:flex;align-items:center;gap:8px;padding:8px 9px;border-radius:14px;
+    background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.08);
+    color:#fff;cursor:pointer;text-align:left;min-height:54px;
+    transition:border-color .18s ease,background .18s ease;
+  }
+  .ratio-card > span:last-child{display:flex;flex-direction:column;min-width:0;gap:2px}
+  .ratio-card.sel{border-color:rgba(183,227,58,.8);background:var(--accent-dim)}
+  .mini{width:28px;height:36px;border-radius:7px;border:1px solid rgba(255,255,255,.25);position:relative;flex:0 0 28px;overflow:hidden}
+  .mini i{position:absolute;background:rgba(255,255,255,.75);border-radius:2px;display:block}
+  .mini.free i{left:5px;right:5px;top:8px;bottom:8px}
+  .mini.height i{left:7px;right:7px;top:0;bottom:0}
+  .mini.width i{left:0;right:0;top:6px;bottom:6px}
+  .mini.stretch i{left:0;right:0;top:0;bottom:0;opacity:.55}
+  .ratio-name{font-size:12px;font-weight:600;line-height:1.2;white-space:nowrap}
+  .ratio-hint{font-size:9px;line-height:1.25;color:var(--muted);white-space:normal}
+  .scope-list{display:flex;flex-direction:column;gap:7px;margin-top:10px}
+  .scope-item{
+    display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:14px;
+    background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);
+    color:#fff;cursor:pointer;text-align:left;min-height:46px;
+    transition:border-color .18s ease,background .18s ease;
+  }
+  .scope-item.sel{border-color:rgba(183,227,58,.8);background:var(--accent-dim)}
+  .check{width:18px;height:18px;border-radius:6px;border:1.5px solid rgba(255,255,255,.35);flex:0 0 18px;display:grid;place-items:center;transition:border-color .18s ease,background .18s ease}
+  .scope-item.sel .check{border-color:var(--accent);background:var(--accent)}
+  .scope-item.sel .check::after{content:"";width:9px;height:5px;border-left:2px solid #111;border-bottom:2px solid #111;transform:rotate(-45deg) translateY(-1px)}
+  .scope-text{font-size:12px;font-weight:600;line-height:1.2}
+  .scope-hint{font-size:9px;color:var(--muted);margin-top:2px;line-height:1.3}
+  .sheet-status{margin-top:14px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08);font-size:10.5px;color:var(--muted)}
+  .sheet-status b{color:var(--accent);font-weight:600}
+  .notes{flex:1;min-width:0;max-width:560px}
+  .note-card{
+    background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.015));
+    border:1px solid var(--line);border-radius:22px;padding:18px 20px;margin-bottom:14px;
+  }
+  .note-card h3{margin:0 0 8px;font-size:14px;font-weight:650}
+  .note-card p{margin:0;color:#b2b2bd;font-size:12px;line-height:1.8}
+  .note-card ul{margin:8px 0 0;padding-left:18px;color:#b2b2bd;font-size:12px;line-height:1.8}
+  .note-card li{margin:3px 0}
+  .kbd{display:inline-block;padding:1px 6px;border-radius:5px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.1);font-size:11px;color:#fff}
+  .accent{color:var(--accent)}
+  @media (max-width:1000px){.notes{max-width:620px;width:100%}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow">SHORT VIDEO · SETTINGS</div>
+    <h1>短视频设置 · 交互设计稿</h1>
+    <p class="lead">右下角齿轮打开设置：竖屏视频比例 + 左下角隐藏按钮的多选控制范围。点选项会实时作用在左边的手机稿上；点左下角圆形按钮可以看隐藏动画。</p>
+  </header>
+
+  <main class="layout">
+    <section class="phone-wrap">
+      <div class="phone" id="phone">
+        <div class="stage" id="stage">
+          <div class="bg-blur"></div>
+          <div class="bg-dim"></div>
+
+          <div class="poster" id="poster">
+            <svg viewBox="0 0 90 160" preserveAspectRatio="none" aria-label="示例竖屏视频">
+              <defs>
+                <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#ff5a6a"/>
+                  <stop offset=".45" stop-color="#7a2bff"/>
+                  <stop offset="1" stop-color="#121018"/>
+                </linearGradient>
+                <linearGradient id="g2" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="rgba(255,255,255,.22)"/>
+                  <stop offset="1" stop-color="rgba(255,255,255,0)"/>
+                </linearGradient>
+              </defs>
+              <rect width="90" height="160" fill="url(#g1)"/>
+              <circle cx="24" cy="38" r="17" fill="rgba(255,255,255,.16)"/>
+              <circle cx="68" cy="92" r="26" fill="rgba(255,255,255,.10)"/>
+              <path d="M0 122 L90 82 L90 160 L0 160 Z" fill="rgba(0,0,0,.35)"/>
+              <rect x="8" y="10" width="74" height="1" fill="rgba(255,255,255,.35)"/>
+              <text x="45" y="82" text-anchor="middle" fill="rgba(255,255,255,.92)" font-size="18" font-weight="700" font-family="Segoe UI, sans-serif">9:16</text>
+              <text x="45" y="96" text-anchor="middle" fill="rgba(255,255,255,.62)" font-size="7" font-family="Segoe UI, sans-serif">EXAMPLE VIDEO</text>
+              <rect x="8" y="108" width="44" height="2" fill="rgba(255,255,255,.30)"/>
+              <rect x="8" y="114" width="30" height="2" fill="rgba(255,255,255,.18)"/>
+            </svg>
+          </div>
+
+          <div class="ui">
+            <div class="top-row">
+              <div class="up-pill">
+                <div class="avatar">央</div>
+                <div class="up-name">央视新闻</div>
+                <div class="follow">✓</div>
+              </div>
+              <div class="stat-pill">
+                <span class="stat-item"><svg viewBox="0 0 24 24"><path d="M12 21s-7.2-4.5-9.3-9.1C1.2 8.1 3.2 4.5 6.8 4.5c2 0 3.5 1.1 4.2 2.3.7-1.2 2.2-2.3 4.2-2.3 3.6 0 5.6 3.6 4.1 7.4C19.2 16.5 12 21 12 21z"/></svg><b>9.4万</b></span>
+                <span class="stat-item"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="rgba(255,255,255,.9)" stroke-width="2"/><path d="M12 8v8M8 12h8" stroke="rgba(255,255,255,.9)" stroke-width="2"/></svg><b>1.3万</b></span>
+                <span class="stat-item"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg><b>1.2万</b></span>
+              </div>
+            </div>
+
+            <div class="text-block" id="textBlock">
+              <div class="title">【年度盘点】他们有着平凡的“超能力”</div>
+              <div class="desc">这是属于中国人的“超能力”！他们用“超能力”救助生命；他们用“超能力”温暖人心。平凡的“超能力”，让他们成为“熠熠的光”。</div>
+              <div class="tags"><span>#央视新闻</span><span>#年度盘点</span></div>
+              <div class="meta">2022-12-18 · 79.1万播放 · 640弹幕</div>
+            </div>
+
+            <div class="bottom-bar">
+              <button class="circle" id="leftToggle" title="隐藏/显示（按设置范围）">
+                <svg class="chev" viewBox="0 0 24 24"><path d="M7.4 9.6 12 14.2l4.6-4.6L18 11l-6 6-6-6z"/></svg>
+              </button>
+              <div class="capsule" id="controlBar">
+                <button title="返回"><svg viewBox="0 0 24 24"><path d="M15.4 5.4 8.8 12l6.6 6.6L14 20 6 12l8-8z"/></svg></button>
+                <button title="弹幕"><svg viewBox="0 0 24 24"><path d="M4 4h16v11H8l-4 4V4zm4 4v2h8V8H8zm0 4v2h5v-2H8z"/></svg></button>
+                <div class="send"><svg viewBox="0 0 24 24"><path d="M3 17.2V21h3.8L18 9.8 14.2 6 3 17.2zM20.7 7.1c.4-.4.4-1 0-1.4l-2.4-2.4a1 1 0 0 0-1.4 0l-1.8 1.8L18.9 8.9l1.8-1.8z"/></svg>发弹幕</div>
+                <button title="评论"><svg viewBox="0 0 24 24"><path d="M4 4h16v12H8l-4 4V4zm3 4v2h10V8H7zm0 4v2h7v-2H7z"/></svg></button>
+                <button title="全屏"><svg viewBox="0 0 24 24"><path d="M4 9V4h5v2H6v3H4zm11-5h5v5h-2V6h-3V4zM4 15h2v3h3v2H4v-5zm14 0h2v5h-5v-2h3v-3z"/></svg></button>
+              </div>
+              <button class="circle" id="gear" title="短视频设置">
+                <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.58.24-1.12.55-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.49.49 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.31.59.22l2.39-.96c.5.39 1.04.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.58-.24 1.12-.55 1.62-.94l2.39.96c.22.09.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="sheet-backdrop" id="backdrop"></div>
+          <div class="sheet" id="sheet">
+            <div class="sheet-handle"></div>
+            <div class="sheet-head">
+              <div>
+                <div class="sheet-title">短视频设置</div>
+                <div class="sheet-sub">选择后立即生效，设置会记住</div>
+              </div>
+              <button class="done" id="sheetDone">完成</button>
+            </div>
+
+            <div class="group">
+              <div class="group-title">竖屏视频比例</div>
+              <div class="group-desc">只作用于竖屏视频；横屏视频保持完整显示 + 模糊背景</div>
+              <div class="ratio-grid" id="ratioGrid">
+                <button class="ratio-card sel" data-ratio="free">
+                  <span class="mini free"><i></i></span>
+                  <span><span class="ratio-name">自由</span><span class="ratio-hint">原比例 · 不裁</span></span>
+                </button>
+                <button class="ratio-card" data-ratio="height">
+                  <span class="mini height"><i></i></span>
+                  <span><span class="ratio-name">等高</span><span class="ratio-hint">高度铺满 · 可能裁两侧</span></span>
+                </button>
+                <button class="ratio-card" data-ratio="width">
+                  <span class="mini width"><i></i></span>
+                  <span><span class="ratio-name">等宽</span><span class="ratio-hint">宽度铺满 · 可能裁上下</span></span>
+                </button>
+                <button class="ratio-card" data-ratio="stretch">
+                  <span class="mini stretch"><i></i></span>
+                  <span><span class="ratio-name">拉伸</span><span class="ratio-hint">铺满 · 比例可能变形</span></span>
+                </button>
+              </div>
+            </div>
+
+            <div class="group">
+              <div class="group-title">左下角隐藏按钮控制范围</div>
+              <div class="group-desc">可多选任意组合；左侧圆钮始终显示，用于恢复</div>
+              <div class="scope-list" id="scopeList">
+                <button class="scope-item" data-scope="top">
+                  <span class="check"></span>
+                  <span><span class="scope-text">顶部栏</span><span class="scope-hint">UP 胶囊 / 关注 / 右侧互动胶囊</span></span>
+                </button>
+                <button class="scope-item" data-scope="bottom">
+                  <span class="check"></span>
+                  <span><span class="scope-text">底部栏</span><span class="scope-hint">底部胶囊 + 右侧设置按钮</span></span>
+                </button>
+                <button class="scope-item sel" data-scope="text">
+                  <span class="check"></span>
+                  <span><span class="scope-text">标题简介</span><span class="scope-hint">标题、简介、标签和播放数据</span></span>
+                </button>
+              </div>
+            </div>
+
+            <div class="sheet-status" id="sheetStatus">当前：<b>自由</b> · <b>标题简介 + 控制栏</b></div>
+          </div>
+        </div>
+      </div>
+      <div class="phone-caption">点击右下角齿轮打开设置 · 点击左下角圆钮看隐藏效果</div>
+    </section>
+
+    <aside class="notes">
+      <div class="note-card">
+        <h3>1. 设置入口</h3>
+        <p>在底部胶囊<b>右侧</b>加一个 44vp 圆形玻璃按钮（齿轮），与左侧的文字隐藏按钮左右对称。齿轮属于<b>底部栏</b>：隐藏底部栏时它一起收起；左侧圆钮始终可见，点一下即可恢复底部栏和齿轮，不会被锁死。</p>
+      </div>
+      <div class="note-card">
+        <h3>2. 竖屏视频比例</h3>
+        <ul>
+          <li><span class="accent">自由</span>：保持原画幅完整显示（contain），空出区域用模糊封面背景填充。</li>
+          <li><span class="accent">等高</span>：高度铺满，宽度按画幅算；必要时裁左右。</li>
+          <li><span class="accent">等宽</span>：宽度铺满，高度按画幅算；必要时裁上下。</li>
+          <li><span class="accent">拉伸</span>：宽高都铺满，比例可能变形。</li>
+        </ul>
+        <p style="margin-top:8px">只对<b>竖屏视频</b>生效；横屏视频继续用“完整显示 + 模糊背景”。在 9:16 示例下，“自由”和“等宽”视觉会重合（都按宽度铺满），换更长的竖屏就会分开。</p>
+      </div>
+      <div class="note-card">
+        <h3>3. 左下角隐藏按钮（多选）</h3>
+        <p>三个范围可以任意组合，用户勾选哪些就隐藏哪些：</p>
+        <ul>
+          <li><span class="accent">顶部栏</span>：UP 胶囊、关注按钮、右侧互动胶囊。</li>
+          <li><span class="accent">底部栏</span>：底部胶囊 + 右侧设置按钮（齿轮）。</li>
+          <li><span class="accent">标题简介</span>：标题/简介/标签/播放数据（默认勾选，保持现有行为）。</li>
+        </ul>
+        <p style="margin-top:8px">左侧圆钮始终显示，用于恢复；底部栏隐藏时齿轮也一起消失，点左侧圆钮即可恢复。动画统一 260ms：顶部栏上移 14vp、底部栏下移 16vp、文字下移 14vp。一项都不勾时按钮无效果，设置面板会给出提示。</p>
+      </div>
+      <div class="note-card">
+        <h3>4. 落地方式</h3>
+        <p>两个偏好键：<span class="kbd">shortVideoRatio</span>（free/height/width/stretch）和 <span class="kbd">shortHideScopes</span>（数组，如 ["top","text"]，默认 ["text"]）。设置面板用现有的 <span class="kbd">bindSheet</span> 风格；切换时实时改 <span class="kbd">videoScaleType</span> / 卡片几何，并同步到短视频切换逻辑。</p>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<script>
+  const phone = document.getElementById('phone');
+  const stage = document.getElementById('stage');
+  const poster = document.getElementById('poster');
+  const textBlock = document.getElementById('textBlock');
+  const controlBar = document.getElementById('controlBar');
+  const leftToggle = document.getElementById('leftToggle');
+  const gear = document.getElementById('gear');
+  const sheet = document.getElementById('sheet');
+  const backdrop = document.getElementById('backdrop');
+  const sheetDone = document.getElementById('sheetDone');
+  const sheetStatus = document.getElementById('sheetStatus');
+  const ratioGrid = document.getElementById('ratioGrid');
+  const scopeList = document.getElementById('scopeList');
+
+  const state = { ratio: 'free', scopes: new Set(['text']), hidden: false, sheet: false };
+  const RATIO_LABEL = { free: '自由', height: '等高', width: '等宽', stretch: '拉伸' };
+  const SCOPE_LABEL = { top: '顶部栏', bottom: '底部栏', text: '标题简介' };
+  const SCOPE_ORDER = ['top', 'bottom', 'text'];
+
+  // 示例视频固定为 9:16
+  const ASPECT = 9 / 16;
+
+  function layoutPoster() {
+    const sw = stage.clientWidth;
+    const sh = stage.clientHeight;
+    let w;
+    let h;
+    if (state.ratio === 'stretch') {
+      w = sw;
+      h = sh;
+    } else if (state.ratio === 'height') {
+      h = sh;
+      w = h * ASPECT;
+    } else if (state.ratio === 'width') {
+      w = sw;
+      h = w / ASPECT;
+    } else {
+      // free: contain
+      if (sw / sh > ASPECT) {
+        h = sh;
+        w = h * ASPECT;
+      } else {
+        w = sw;
+        h = w / ASPECT;
+      }
+    }
+    poster.style.width = w + 'px';
+    poster.style.height = h + 'px';
+    poster.style.left = ((sw - w) / 2) + 'px';
+    poster.style.top = ((sh - h) / 2) + 'px';
+  }
+
+  function applyHidden() {
+    const hideTop = state.hidden && state.scopes.has('top');
+    const hideBottom = state.hidden && state.scopes.has('bottom');
+    const hideText = state.hidden && state.scopes.has('text');
+    phone.classList.toggle('is-hidden-top', hideTop);
+    phone.classList.toggle('is-hidden-bottom', hideBottom);
+    phone.classList.toggle('is-hidden-text', hideText);
+    leftToggle.classList.toggle('is-off', state.hidden && state.scopes.size > 0);
+  }
+
+  function syncSheet() {
+    const names = SCOPE_ORDER.filter((k) => state.scopes.has(k)).map((k) => SCOPE_LABEL[k]);
+    const scopeText = names.length > 0 ? names.join(' + ') : '未选择（按钮无效果）';
+    sheetStatus.innerHTML = '当前：<b>' + RATIO_LABEL[state.ratio] + '</b> · <b>' + scopeText + '</b>';
+    document.querySelectorAll('.ratio-card').forEach((el) => {
+      el.classList.toggle('sel', el.dataset.ratio === state.ratio);
+    });
+    document.querySelectorAll('.scope-item').forEach((el) => {
+      el.classList.toggle('sel', state.scopes.has(el.dataset.scope));
+    });
+  }
+
+  function setSheet(open) {
+    state.sheet = open;
+    sheet.classList.toggle('open', open);
+    backdrop.classList.toggle('open', open);
+  }
+
+  ratioGrid.addEventListener('click', (e) => {
+    const btn = e.target.closest('.ratio-card');
+    if (!btn) return;
+    state.ratio = btn.dataset.ratio;
+    layoutPoster();
+    syncSheet();
+  });
+
+  scopeList.addEventListener('click', (e) => {
+    const btn = e.target.closest('.scope-item');
+    if (!btn) return;
+    const key = btn.dataset.scope;
+    if (state.scopes.has(key)) state.scopes.delete(key); else state.scopes.add(key);
+    applyHidden();
+    syncSheet();
+  });
+
+  leftToggle.addEventListener('click', () => {
+    state.hidden = !state.hidden;
+    applyHidden();
+  });
+
+  gear.addEventListener('click', () => setSheet(true));
+  sheetDone.addEventListener('click', () => setSheet(false));
+  backdrop.addEventListener('click', () => setSheet(false));
+
+  window.addEventListener('resize', layoutPoster);
+  layoutPoster();
+  applyHidden();
+  syncSheet();
+  // 设计稿直达状态：...#settings 打开面板，...#hidden 演示隐藏
+  if (location.hash === '#settings') setSheet(true);
+  if (location.hash === '#hidden') {
+    state.scopes = new Set(['top', 'bottom', 'text']);
+    state.hidden = true;
+    applyHidden();
+    syncSheet();
+  }
+</script>
+</body>
+</html>
