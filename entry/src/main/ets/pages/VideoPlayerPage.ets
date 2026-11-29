@@ -438,10 +438,10 @@ struct VideoPlayerPage {
     if (it && it.aspect !== undefined && it.aspect > 0) return it.aspect;
     return Number.isFinite(this.ar) && this.ar > 0 ? this.ar : 16 / 9;
   }
-  /** 按画幅算卡高：宽度铺满，竖屏最多整屏高（超出裁掉）；上下各留 10vp，避免相邻卡紧贴 */
+  /** 按画幅算卡高：宽度铺满；画幅比屏幕高时按屏高封顶。不再扣 20vp —— 视频用 FIT 完整显示，空出区域交给模糊封面背景 */
   private shortAspectH(a: number): number {
     const slotH: number = Math.min(this.ch, this.cw / a);
-    return Math.max(1, slotH - 20);
+    return Math.max(1, slotH);
   }
   private shortVideoAspect(): number {
     return this.shortItemAspect(this.shortItem());
@@ -4256,9 +4256,9 @@ struct VideoPlayerPage {
     this.shortBgFade = 1;
     this.shortTextHidden = false;
     this.shortTextAnim = 1;
-    // 进入短视频卡片：铺满卡片（竖屏视频按宽铺满，超出的上下部分裁掉，不留黑边）
+    // 进入短视频卡片：完整显示（FIT），空出区域由模糊封面背景填充，不裁画面
     try {
-      if (this.av) this.av.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT_CROP;
+      if (this.av) this.av.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT;
     } catch (e) {
       logWarn(`[ShortVideo] 设置 scaleType 失败: ${errMsg(e)}`);
     }
@@ -4671,8 +4671,8 @@ struct VideoPlayerPage {
         if (st === 'initialized') {
           try {
             player.surfaceId = this.previewSurfaceId_;
-            // 与主播放器一致：铺满卡片，否则竖屏预览会出现左右黑边
-            player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT_CROP;
+            // 与主播放器一致：FIT 完整显示，避免裁切画面
+            player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT;
           } catch (e) {
             logWarn(`[ShortVideo] 预览绑定 surface 失败: ${errMsg(e)}`);
           }
@@ -4681,7 +4681,7 @@ struct VideoPlayerPage {
           });
         } else if (st === 'prepared') {
           try {
-            player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT_CROP;
+            player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT;
             player.setVolume(0);
           } catch (e) { }
           this.shortPreviewReady = true;
