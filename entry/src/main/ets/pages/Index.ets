@@ -19,6 +19,7 @@ import { motion } from '@kit.MultimodalAwarenessKit';
 import { logInfo, logWarn, logError } from '../utils/Logger';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { FloatingVideoButton } from '../components/FloatingVideoButton';
+import { DeviceOnboarding } from '../components/DeviceOnboarding';
 import { StatusBarUtils } from '../utils/StatusBarUtils';
 import { loadWallpaperModes } from '../utils/WallpaperTheme';
 import { applyCardStyleModeArchive } from '../utils/CardStyleMode';
@@ -34,6 +35,12 @@ const PAGE_PROFILE: number = 3;
 
 /** 冷启动开屏动画只播放一次（页面重建/热启动不重播） */
 let splashPlayed: boolean = false;
+
+/**
+ * 首次启动引导是否已完成：用 PersistentStorage 而不是 preferences，
+ * 是因为它同步可读——首帧就能决定要不要盖引导，不会先闪一下首页再被盖住。
+ */
+PersistentStorage.persistProp('onboardingDone', false);
 
 @Entry
 @Component({ freezeWhenInactive: true })
@@ -91,6 +98,18 @@ struct Index {
   @State splashTextOffset: number = 12;
   @State splashOverlayAlpha: number = 1;
   @StorageLink('appIconStyle') appIconStyle: string = 'new_black';
+  // ⭐ 首次启动引导（设备形态 + 主题色）：未完成时在开屏结束后盖全屏
+  @StorageLink('onboardingDone') onboardingDone: boolean = false;
+  @State onboardingVisible: boolean = false;
+  /** preferences 里的完成标记（启动时读一次，比 PersistentStorage 的异步读回可靠） */
+  private prefsOnboardingDone: boolean = false;
+  /** 该偏好是否已读完（未读完时先别急着判定"没完成"）；@State 用于遮住未决定期间的首页 */
+  @State prefsOnboardingLoaded: boolean = false;
+  /** 「不再提醒」：勾了就彻底不再出现引导 */
+  private prefsTipMuted: boolean = false;
+  /** 引导起始步骤：0=欢迎（首次），1=设备页（已设置过，只做提醒） */
+  @State onboardingStartStep: number = 0;
+  private onboardingRetry: number = 0;
   private splashStarted: boolean = false;
   private splashTimer: number = -1;
   private splashEndTimer: number = -1;
@@ -235,6 +254,14 @@ struct Index {
       AppStorage.setOrCreate<boolean>('goHome', false);
       this.activeTab = PAGE_HOME;
     }
+    // ⭐ 二级页（播放页/搜索页等）返回：HomePage 在隐藏期间跳过了方向回调（mainPageHidden 守卫），
+    //    必须让它补一次方向校准，否则"在别的页面转了屏、回到首页还是旧方向布局"。
+    //    HomePage 是普通 @Component，page.onPageShow 不会触发到它；pageShowCounter 是现成的补发通道
+    //    （原先只在 Tabs.onChange 切回首页时自增，router 返回这条路径漏掉了）。
+    if (this.activeTab === PAGE_HOME) {
+      const counter = AppStorage.get<number>('pageShowCounter') ?? 0;
+      AppStorage.set('pageShowCounter', counter + 1);
+    }
   }
 
   private splashIcon(): Resource {
@@ -310,14 +337,37 @@ struct Index {
       });
       this.splashEndTimer = setTimeout(() => {
         this.splashVisible = false;
+        this.maybeShowOnboarding();
       }, 340);
     }, 1050);
+  }
+
+  /** 未完成首次引导时盖全屏；已完成则什么都不做 */
+  private maybeShowOnboarding(): void {
+    if (this.onboardingVisible) return;
+    // ⚠️ 只看 preferences：
+    //    - 「不再提醒」勾了 → 永不出现；
+    //    - 没勾 → 每次启动都提醒（已设置过则从设备页开始）。
+    if (this.prefsTipMuted) return;
+    // 偏好还没读完时不要急着判定，否则会漏掉/误弹
+    if (!this.prefsOnboardingLoaded && this.onboardingRetry < 8) {
+      this.onboardingRetry++;
+      setTimeout(() => this.maybeShowOnboarding(), 250);
+      return;
+    }
+    // 等一帧，确保开屏的淡出已结束再挂载，避免两层同时可见
+    setTimeout(() => {
+      if (this.prefsOnboardingDone) return;
+      this.onboardingVisible = true;
+      logInfo('[Index] 显示首次启动引导');
+    }, 40);
   }
 
   async aboutToAppear() {
     // ⭐ 冷启动开屏：只播一次；图标选择独立读取，不阻塞下面的设置加载
     if (splashPlayed) {
       this.splashVisible = false;
+      this.maybeShowOnboarding();
     } else {
       splashPlayed = true;
       this.loadSplashIcon();
@@ -351,6 +401,30 @@ struct Index {
       
       // 从持久化存储加载设置
       let darkMode = await this.dataPreferences.get('isDarkMode', false) as boolean;
+      // ⭐ 首次启动引导的完成标记以 preferences 为准：
+      //    PersistentStorage 的读回是异步的，启动瞬间可能还没就绪 → 引导会重复弹出。
+      const doneInPrefs = await this.dataPreferences.get('onboardingDone', false) as boolean;
+      // ⭐ 是否显示引导由「不再提醒」决定（用户要的语义）：
+      //    没勾 → 每次启动都提醒；勾了 → 不再出现。
+      const mutedInPrefs = await this.dataPreferences.get('onboardingTipMuted', false) as boolean;
+      this.prefsTipMuted = mutedInPrefs;
+      this.prefsOnboardingLoaded = true;
+      if (mutedInPrefs) {
+        logInfo('[Index] 已勾选「不再提醒」，跳过启动提醒');
+      }
+      if (doneInPrefs) {
+        this.prefsOnboardingDone = true;
+        if (!this.onboardingDone) AppStorage.setOrCreate('onboardingDone', true);
+      }
+      if (!mutedInPrefs) {
+        // 已经设置过一次 → 从设备页开始，跳过欢迎页；没设置过 → 从欢迎页开始
+        this.onboardingStartStep = doneInPrefs ? 1 : 0;
+        logInfo(`[Index] 显示启动提醒引导: start=${this.onboardingStartStep}, 已设置过=${doneInPrefs}, 不再提醒=false`);
+        // ⭐ 读完就立刻挂载引导，让开屏动画把它盖住：
+        //    等开屏结束再挂会露出首页一帧（真机可见的"闪一下首页"）。
+        //    开屏 zIndex=10000，引导默认 0，所以挂早了也只会被盖住。
+        this.onboardingVisible = true;
+      }
       let storedWallpaper = await this.dataPreferences.get('wallpaper', 'builtin') as string;
       let storedCustomPath = await this.dataPreferences.get('customWallpaper', '') as string;
       let storedCustomColor = await this.dataPreferences.get('customThemeColor', '#007DFF') as string;
@@ -743,6 +817,14 @@ AppStorage.setOrCreate('shrinkWindowSize', storedShrinkWindowSize);
 
   // ⭐ 返回键确认退出
   onBackPress(): boolean {
+    // ⭐ 引导进行中：侧滑/返回键回退到上一步，而不是退出应用
+    if (this.onboardingVisible) {
+      const onbStep: number = AppStorage.get<number>('onboardingStep') ?? 0;
+      if (onbStep > 0) {
+        AppStorage.setOrCreate('onboardingBackReq', Date.now());
+      }
+      return true;
+    }
     // ⚠️ 仅「消息页 + 底栏处于隐藏状态」才支持右滑返回/返回键回退到上一个 Tab
     //    （底栏不可见时才需要返回通道）；其余情况有可见底栏，侧滑/返回键直接弹退出确认
     if (this.activeTab === PAGE_MSG && this.shouldHideBottomBarForTab(PAGE_MSG) && this.tabHistory.length > 0) {
@@ -1631,6 +1713,31 @@ AppStorage.setOrCreate('shrinkWindowSize', storedShrinkWindowSize);
 
       if (this.splashVisible) {
         this.SplashOverlay()
+      }
+
+      // ⭐ 首次启动引导：盖在开屏之上（开屏结束后才挂载），完成后卸载并露出首页
+      if (this.onboardingVisible) {
+        DeviceOnboarding({
+          startStep: this.onboardingStartStep,
+          onFinish: (): void => {
+            this.onboardingVisible = false;
+            // 引导期间把状态栏改成白字（深色底），退出时按当前主题还原
+            try {
+              StatusBarUtils.updateStatusBarColor(
+                this.getUIContext().getHostContext() as common.UIAbilityContext, this.isDarkMode);
+            } catch (_) {
+            }
+          }
+        })
+      }
+
+      // ⭐ 还没决定"要不要出引导"且开屏已结束：先盖一层同色底，避免闪一下首页
+      //    （preferences 读完通常是 100ms 内，开屏 1.4s 早盖住了；这里只兜慢盘/异常）
+      if (!this.splashVisible && !this.prefsOnboardingLoaded) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.start_window_background'))
       }
     }
     .width('100%')

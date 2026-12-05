@@ -12,6 +12,7 @@ import { PersonalizationPage } from './PersonalizationPage';
 import { AppScaleService, SCALE_MODE_SYSTEM, SCALE_MODE_CUSTOM } from '../services/AppScaleService';
 import { window, ComponentContent, UIContext } from '@kit.ArkUI';
 import { CardStyleSheet } from './CardStyleSheet';
+import { TutorialCenterSheet } from '../components/TutorialCenterSheet';
 import { getUserInfo, UserInfo, getUserRelationStat } from '../api/BilibiliApi';
 import { getCreatedFavFolders } from '../api/FavoritesApi';
 import { HdsMiniBarButton } from '../components/infra/HdsMiniBarButton';
@@ -200,6 +201,8 @@ function profDanmakuMenuContent() {
 export struct ProfilePage {
   @State isPersonalizationSheetShow: boolean = false;
   @State isCardStyleSheetShow: boolean = false;
+  /** 设置 → 新手引导（教程中心）弹层 */
+  @State isTutorialSheetShow: boolean = false;
   @State isAppScaleSheetShow: boolean = false;
   @State isIconSheetShow: boolean = false;
   /** 应用比例调节（跟随系统 / 自定义界面缩放+文字大小） */
@@ -867,6 +870,48 @@ export struct ProfilePage {
     } catch (err) {
       logError(`重启应用失败: ${err}`);
       this.showToast('重启失败，请手动重启应用');
+    }
+  }
+
+  /** 重新运行首次引导：清标志 + 重启（引导只在启动时判断 onboardingDone） */
+  private showRerunOnboardingPrompt(): void {
+    AlertDialog.show({
+      title: '重新运行新手引导',
+      message: '将再次显示「设备形态 + 主题色」选择，需要重启应用。',
+      autoCancel: false,
+      primaryButton: {
+        value: '取消',
+        fontColor: this.isDarkMode ? '#FFFFFF' : '#000000',
+        action: () => {}
+      },
+      secondaryButton: {
+        value: '重启',
+        fontColor: '#E84040',
+        action: () => {
+          // ⚠️ 必须等偏好写完再重启：重启比异步写盘快，会导致 Index 仍读到 true
+          this.rerunOnboarding();
+        }
+      }
+    });
+  }
+
+  /** 重跑引导：清标记 + 重新开启启动提醒，先落盘再重启（顺序不能颠倒） */
+  private async rerunOnboarding(): Promise<void> {
+    AppStorage.setOrCreate('onboardingDone', false);
+    await this.clearOnboardingDonePrefs();
+    this.restartApplication();
+  }
+
+  /** 清「引导完成 / 不再提醒」两个标记（重启前调用，确保 Index 启动时读到 false） */
+  private async clearOnboardingDonePrefs(): Promise<void> {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, 'my_app_settings');
+      await p.put('onboardingDone', false);
+      await p.put('onboardingTipMuted', false);
+      await p.flush();
+    } catch (e) {
+      logError(`清除引导标记失败: ${e}`);
     }
   }
 
@@ -1621,6 +1666,72 @@ export struct ProfilePage {
     .shadow({ radius: 8, color: '#0D000000', offsetY: 2 })
     .clickEffect({ level: 2, scale: 0.93 })
     .onClick(() => { onClick(); })
+  }
+
+  /**
+   * 「新手引导」入口行：点开教程中心（设备形态与主题色、手势学习…）。
+   * ⚠️ 刻意写成无回调参数的独立 Builder：@Builder 传函数参数时回调可能不触发。
+   */
+  @Builder
+  TutorialCenterItem() {
+    Row() {
+      Image($r('app.media.ic_public_highlight_filled'))
+        .width(24).height(24)
+        .fillColor(this.isDarkMode ? '#E5E5E5' : '#000000')
+        .margin({ right: 14 })
+      Column({ space: 2 }) {
+        Text('新手引导')
+          .fontSize(16)
+          .fontColor(this.isDarkMode ? '#E5E5E5' : '#000000')
+          .fontWeight(FontWeight.Medium)
+        Text('设备形态 · 主题色 · 更多教程')
+          .fontSize(12)
+          .fontColor(this.isDarkMode ? '#999999' : '#000000')
+          .opacity(this.isDarkMode ? 1 : 0.6)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      Circle()
+        .width(8)
+        .height(8)
+        .fill(this.isDarkMode ? '#E5E5E5' : '#000000')
+        .margin({ right: 19 })
+    }
+    .width('100%')
+    .height(66)
+    .backgroundColor(this.getCardItemBg())
+    .borderRadius(20)
+    .padding({ left: 16, right: 16 })
+    .margin({ bottom: 16 })
+    .shadow({ radius: 8, color: '#0D000000', offsetY: 2 })
+    .clickEffect({ level: 2, scale: 0.93 })
+    .onClick(() => { this.isTutorialSheetShow = true; })
+    .bindSheet($$this.isTutorialSheetShow, this.TutorialSheetContent(), {
+      height: SheetSize.FIT_CONTENT,
+      dragBar: false,
+      showClose: false,
+      backgroundColor: this.isDarkMode ? '#1C1C1E' : '#F5F5F5',
+      onDisappear: () => { this.isTutorialSheetShow = false; }
+    })
+  }
+
+  @Builder
+  TutorialSheetContent() {
+    TutorialCenterSheet({
+      onClose: () => { this.isTutorialSheetShow = false; },
+      onPick: (id: string) => { this.handleTutorialPick(id); }
+    })
+  }
+
+  /** 教程中心条目分发：新增教程在这里加分支 */
+  private handleTutorialPick(id: string): void {
+    this.isTutorialSheetShow = false;
+    if (id === 'device_theme') {
+      // 等弹层收起再弹确认框，否则两个弹层叠在一起
+      setTimeout(() => { this.showRerunOnboardingPrompt(); }, 220);
+    } else {
+      this.showToast('该教程还在制作中，敬请期待');
+    }
   }
 
   /** 轮播图标题选项行：左侧标题 + 右侧当前值，点击弹出选择器 */
@@ -3401,6 +3512,8 @@ export struct ProfilePage {
             // 直板机布局需要在播放页/首页重新加载时生效 → 保存后重启
             this.showPhoneLayoutRestartPrompt(value);
           }, 8)
+          // 首次启动引导：想再看一遍（或换设备形态/主题色）时从这里重来
+          this.TutorialCenterItem()
           this.SettingItemWithToggle($r('app.media.arrow_clockwise'), '上次看到这里', this.showRefreshSeparator, async (value: boolean) => {
             AppStorage.set('showRefreshSeparator', value);
             try {
