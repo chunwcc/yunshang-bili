@@ -263,3 +263,31 @@ export async function applyPresetModeArchive(pref: preferences.Preferences,
     // 静默
   }
 }
+
+/**
+ * 按名字应用内置预设（当前模式档写入激活键 + preferences，另一模式档写入档案）。
+ *
+ * 供首次启动引导使用：新装用户默认套用「推荐」卡片样式。
+ * ⚠️ 只读 getBuiltinPresets()，不吃用户的「内置预设修改覆盖」——首次启动时也不存在覆盖。
+ */
+export async function applyBuiltinPresetByName(pref: preferences.Preferences,
+  name: string, dark: boolean): Promise<boolean> {
+  const preset = getBuiltinPresets().find((p: StylePresetData) => p.name === name);
+  if (!preset) return false;
+  const cur: PresetValues = dark ? preset.values.dark : preset.values.light;
+  const other: PresetValues = dark ? preset.values.light : preset.values.dark;
+  const keys: string[] = Object.keys(cur);
+  for (let i = 0; i < keys.length; i++) {
+    const k: string = keys[i];
+    const v = cur[k];
+    if (v !== undefined) {
+      AppStorage.setOrCreate(k, v);
+      await pref.put(k, v);
+    }
+  }
+  await pref.flush();
+  await applyPresetModeArchive(pref, dark, cur);
+  await applyPresetModeArchive(pref, !dark, other);
+  return true;
+}
+

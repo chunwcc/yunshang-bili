@@ -564,9 +564,69 @@ export struct HomePage {
   }
 
   private async recheckOrientationAndColumn() {
-    await this.waitForStableOrientation();
+    // ⚠️ 这里不要等 waitForStableOrientation（原先是 150ms）：
+    //    返回首页时 onPageShow 几乎与返回键同一帧触发，等待会把方向切换推迟到
+    //    转场动画进行到一半才发生 → 用户看到"页面已经滑进来、内容突然翻一下"。
+    //    转屏是在被盖住期间完成的，此刻 windowRect 已是最终值，直接读即可；
+    //    真要碰上"边转场边转屏"，可见后的媒体查询/windowSizeChange 会再兜一次。
+    // ⭐ 记录校准前的方向：只有方向真的变了才重置轮播索引，
+    //    避免每次从二级页返回都无谓地把轮播打回第一张
+    const wasLandscape = this.isLandscape;
     await this.initOrientationAndColumn();
     this.updatePaddings();
+    this.recalcCarouselHeight();
+    this.recalcLandscapeCarouselWidth();
+    logInfo(`recheckOrientationAndColumn: 返回后校准方向=${this.isLandscape ? '横屏' : '竖屏'}, 变化=${wasLandscape !== this.isLandscape}`);
+    // ⭐ 被二级页盖住期间媒体查询回调被跳过（registerOrientationListener 里的守卫），
+    //    返回时必须补做轮播显隐同步：横屏左侧轮播的 opacity 由 landscapeCarouselVisible 控制，
+    //    只改 isLandscape 会出现"布局已经横了、左侧轮播却是透明的"。
+    if (wasLandscape !== this.isLandscape) {
+      logInfo(`recheckOrientationAndColumn: 补同步方向 → ${this.isLandscape ? '横屏' : '竖屏'}`);
+      this.syncCarouselForOrientation();
+    }
+  }
+
+  /**
+   * 方向变化后同步轮播图显隐（与媒体查询 change 回调里的逻辑一致）。
+   * 单独提出来是因为「被二级页盖住时旋转」这条路径不会走 change 回调，返回后需要补做一次。
+   */
+  private syncCarouselForOrientation(): void {
+    if (this.banners.length <= 0) {
+      this.carouselVisible = false;
+      this.landscapeCarouselVisible = false;
+      return;
+    }
+    if (this.isLandscape) {
+      // 设为索引1使上下预览同时显示相邻项（prev=索引0, next=索引2）
+      if (!this.landscapeCarouselVisible) {
+        this.currentSwiperIndex = this.banners.length > 1 ? 1 : 0;
+        this.animatedSwiperIndex = this.currentSwiperIndex;
+      }
+      try {
+        this.getUIContext().animateTo({ duration: 600, curve: Curve.FastOutSlowIn }, () => {
+          this.landscapeCarouselVisible = this.showHomeCarouselLandscape;
+          this.carouselVisible = false;
+        });
+      } catch (_) {
+        this.landscapeCarouselVisible = this.showHomeCarouselLandscape;
+        this.carouselVisible = false;
+      }
+    } else {
+      // Swiper 重建后内部索引重置为 0，同步 state 避免缩放/模糊错乱
+      if (!this.carouselVisible) {
+        this.currentSwiperIndex = 0;
+        this.animatedSwiperIndex = 0;
+      }
+      try {
+        this.getUIContext().animateTo({ duration: 600, curve: Curve.FastOutSlowIn }, () => {
+          this.carouselVisible = this.showHomeCarouselPortrait;
+          this.landscapeCarouselVisible = false;
+        });
+      } catch (_) {
+        this.carouselVisible = this.showHomeCarouselPortrait;
+        this.landscapeCarouselVisible = false;
+      }
+    }
   }
 
   @Watch('onHideStatusBarChange')
